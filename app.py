@@ -362,7 +362,6 @@ def list_bpr_parquet_catalog(folder_id: str) -> list:
                 "_rank": rank_key,
             }
 
-    # Urutkan murni berdasarkan tanggal dari NAMA FILE PARQUET terbaru (DESC)
     catalog = sorted(by_date.values(), key=lambda x: x["bpr_date"], reverse=True)
     return catalog
 
@@ -653,14 +652,178 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
 
 
 # ==============================================================================
-# 5. STATE MANAGEMENT & MUAT KATALOG TANGGAL PARQUET DARI GOOGLE DRIVE
+# 5. MODAL POP-UP 2-STEP DRILL-DOWN (LDC / DEPO RANKING -> TABEL & EXCEL)
+# ==============================================================================
+@st.dialog("Detail Distribusi Lokasi", width="large")
+def open_bpr_drilldown_popup(
+    df_scope: pd.DataFrame,
+    active_color: str,
+    active_loc: str,
+    bpr_date: str,
+    mkt_filter: str,
+):
+    color_label = LABEL.get(active_color, active_color)
+    loc_upper = active_loc.upper()
+    is_disc = active_color == "Moss"
+
+    sub_df = df_scope[
+        (~df_scope["_excluded"])
+        & (df_scope["_color"] == active_color)
+        & (df_scope["_exec_loc"] == active_loc)
+    ].copy()
+
+    hdr1, hdr2 = st.columns([4, 1.3])
+    with hdr1:
+        st.markdown(
+            f"### {loc_upper} — Status `{color_label}` (`{bpr_date}` • Market: `{mkt_filter}`)"
+        )
+        st.caption(
+            f"Peringkat {loc_upper} dari persentase terbesar ke terkecil (% | Jumlah Titik). **Klik nama {loc_upper} pada grafik** untuk menampilkan detail tabel & Export to Excel."
+        )
+    with hdr2:
+        if st.session_state.popup_dest is not None:
+            if st.button(f"🔄 Reset {loc_upper}", use_container_width=True):
+                st.session_state.popup_dest = None
+                st.session_state.popup_chart_rev += 1
+
+    if sub_df.empty:
+        st.info(f"Tidak ditemukan data {loc_upper} untuk warna `{color_label}` pada filter saat ini.")
+        return
+
+    dest_counts = (
+        sub_df.assign(_dest_clean=sub_df["Destination"].replace("", "(Blank)"))
+        .groupby("_dest_clean", as_index=False)
+        .size()
+        .rename(columns={"_dest_clean": "Destination", "size": "Titik"})
+        .sort_values(["Titik", "Destination"], ascending=[False, True])
+        .reset_index(drop=True)
+    )
+    total_loc_pts = int(dest_counts["Titik"].sum())
+    dest_counts["Pct"] = (dest_counts["Titik"] / total_loc_pts * 100.0) if total_loc_pts > 0 else 0.0
+    dest_counts["LabelText"] = dest_counts.apply(
+        lambda r: f"{r['Pct']:.1f}% | {int(r['Titik']):,}", axis=1
+    )
+
+    max_d = int(dest_counts["Titik"].max()) if not dest_counts.empty else 0
+    bar_fill = COLORS.get(active_color, "#38BDF8")
+    bar_heights = max(300, min(900, len(dest_counts) * 28 + 50))
+
+    selected_dest = st.session_state.popup_dest
+    if selected_dest:
+        bar_colors = [
+            bar_fill if d == selected_dest else "rgba(148, 163, 184, 0.35)"
+            for d in dest_counts["Destination"]
+        ]
+    else:
+        bar_colors = [bar_fill] * len(dest_counts)
+
+    fig_dest = go.Figure(
+        data=[
+            go.Bar(
+                x=dest_counts["Titik"],
+                y=dest_counts["Destination"],
+                orientation="h",
+                text=dest_counts["LabelText"],
+                textposition="outside",
+                cliponaxis=False,
+                marker=dict(
+                    color=bar_colors,
+                    line=dict(color="rgba(255,255,255,0.45)", width=1),
+                ),
+                hovertemplate=f"<b>%{{y}}</b><br>Kontribusi {color_label}: %{{text}}<extra></extra>",
+            )
+        ]
+    )
+    fig_dest.update_layout(
+        showlegend=False,
+        margin=dict(t=10, b=10, l=10, r=95),
+        height=bar_heights,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(
+            range=[0, max_d * 1.30 if max_d > 0 else 10],
+            showgrid=True,
+            gridcolor="rgba(128,128,128,0.2)",
+            zeroline=False,
+        ),
+        yaxis=dict(
+            autorange="reversed",
+            showgrid=False,
+        ),
+    )
+
+    dest_event = st.plotly_chart(
+        fig_dest,
+        use_container_width=True,
+        key=f"popup_dest_bar_{active_loc}_{active_color}_{st.session_state.popup_chart_rev}",
+        on_select="rerun",
+        selection_mode="points",
+    )
+
+    if dest_event and getattr(dest_event, "selection", None) and dest_event.selection.get("points"):
+        pt = dest_event.selection["points"][0]
+        clicked_y = pt.get("y")
+        idx = pt.get("point_number")
+        chosen_dest = None
+        if clicked_y is not None and clicked_y in set(dest_counts["Destination"]):
+            chosen_dest = str(clicked_y)
+        elif idx is not None and 0 <= idx < len(dest_counts):
+            chosen_dest = str(dest_counts.iloc[idx]["Destination"])
+
+        if chosen_dest and chosen_dest != st.session_state.popup_dest:
+            st.session_state.popup_dest = chosen_dest
+            selected_dest = chosen_dest
+
+    st.divider()
+
+    # Langkah 2 di dalam Pop-up: Detail Tabel & Export Excel muncul setelah nama LDC/DEPO diklik
+    if not selected_dest:
+        st.info(
+            f"👆 Klik salah satu nama **{loc_upper}** pada bar chart di atas untuk memunculkan detail tabel dan tombol **Export to Excel**."
+        )
+    else:
+        table_df = sub_df[sub_df["Destination"].replace("", "(Blank)") == selected_dest].copy()
+        dest_slug = re.sub(r"[^a-zA-Z0-9]+", "_", selected_dest).strip("_")
+        color_slug = re.sub(r"[^a-zA-Z0-9]+", "_", color_label).strip("_")
+        file_out_name = f"OT_{loc_upper}_{color_slug}_{dest_slug}.xlsx"
+
+        t_info, t_btn = st.columns([3.5, 1.3])
+        with t_info:
+            st.markdown(
+                f"**Detail `{selected_dest}`** • **{len(table_df):,} baris** • Status **`{color_label}`**"
+            )
+        with t_btn:
+            st.download_button(
+                "📥 Export to Excel",
+                data=build_category_excel(table_df),
+                file_name=file_out_name,
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+                use_container_width=True,
+                disabled=table_df.empty,
+                key=f"dl_popup_{dest_slug}_{color_slug}",
+            )
+
+        disp_popup = pd.DataFrame({
+            "SKU": table_df["SKU_ID"],
+            "SKU Name": table_df["SKU_Desc"],
+            "Group Item": table_df["Group Item"],
+            "Norm (KRT)": table_df["Norm"].map(lambda x: f"{x:,.0f}"),
+            "Stock (KRT)": table_df["Stock"].map(lambda x: f"{x:,.0f}"),
+            "Physical BP": "[PO]" if is_disc else table_df["_bp_pct"],
+            "GIT Transfer (KRT)": table_df["GIT Transfer"].map(lambda x: f"{x:,.0f}"),
+            "Location Type": table_df["Location_Type"],
+            "Destination": table_df["Destination"],
+        })
+        styled_popup = style_bp_badge(disp_popup, "Physical BP", table_df["_color"])
+        st.dataframe(styled_popup, hide_index=True, use_container_width=True, height=360)
+
+
+# ==============================================================================
+# 6. STATE MANAGEMENT & MUAT KATALOG TANGGAL PARQUET DARI GOOGLE DRIVE
 # ==============================================================================
 if "active_view" not in st.session_state:
     st.session_state.active_view = "Executive Summary"
-if "chart_color" not in st.session_state:
-    st.session_state.chart_color = None
-if "chart_loc" not in st.session_state:
-    st.session_state.chart_loc = None
 if "inter_df" not in st.session_state:
     st.session_state.inter_df = None
 if "selected_bpr_date" not in st.session_state:
@@ -671,6 +834,18 @@ if "selected_market_filter" not in st.session_state:
     st.session_state.selected_market_filter = "Semua Market"
 if "upload_feedback" not in st.session_state:
     st.session_state.upload_feedback = None
+if "popup_trigger" not in st.session_state:
+    st.session_state.popup_trigger = False
+if "popup_color" not in st.session_state:
+    st.session_state.popup_color = None
+if "popup_loc" not in st.session_state:
+    st.session_state.popup_loc = None
+if "popup_dest" not in st.session_state:
+    st.session_state.popup_dest = None
+if "bar_chart_rev" not in st.session_state:
+    st.session_state.bar_chart_rev = 0
+if "popup_chart_rev" not in st.session_state:
+    st.session_state.popup_chart_rev = 0
 
 drive_catalog = []
 drive_error_msg = None
@@ -690,7 +865,7 @@ else:
     st.session_state.selected_bpr_date = None
 
 # ==============================================================================
-# 6. SIDEBAR NAVIGASI
+# 7. SIDEBAR NAVIGASI
 # ==============================================================================
 with st.sidebar:
     st.markdown("### 📦 OT REPLENISHMENT - UPA")
@@ -706,12 +881,12 @@ with st.sidebar:
 
     if selected_menu != st.session_state.active_view:
         st.session_state.active_view = selected_menu
-        st.session_state.chart_color = None
-        st.session_state.chart_loc = None
+        st.session_state.popup_trigger = False
+        st.session_state.popup_dest = None
         st.rerun()
 
 # ==============================================================================
-# 7. HEADER, MANUAL UPLOAD & CONVERT EXCEL -> PARQUET GDRIVE
+# 8. HEADER, MANUAL UPLOAD & CONVERT EXCEL -> PARQUET GDRIVE
 # ==============================================================================
 col_title, col_reset = st.columns([5, 1])
 with col_title:
@@ -721,8 +896,8 @@ with col_title:
 with col_reset:
     if st.button("Reset Filter", use_container_width=True):
         st.session_state.active_view = "Executive Summary"
-        st.session_state.chart_color = None
-        st.session_state.chart_loc = None
+        st.session_state.popup_trigger = False
+        st.session_state.popup_dest = None
         st.session_state.selected_loc_filter = "Semua (LDC + Depo)"
         st.session_state.selected_market_filter = "Semua Market"
         if available_dates:
@@ -764,7 +939,6 @@ with st.container(border=True):
                         list_bpr_parquet_catalog.clear()
                         load_bpr_file_by_id.clear()
 
-                        # Reset pilihan tanggal ke None agar otomatis memilih tanggal terbaru dari nama file Parquet
                         st.session_state.selected_bpr_date = None
                         st.session_state.inter_df = None
                         st.session_state.upload_feedback = (
@@ -868,8 +1042,19 @@ if not df.empty and st.session_state.selected_market_filter != "Semua Market":
 
 valid_df = df[~df["_excluded"]].copy() if not df.empty else create_empty_bpr_df()
 
+# Buka Modal Pop-Up jika dipicu oleh klik warna pada BPR Color at LDC / Depo
+if st.session_state.popup_trigger and st.session_state.popup_color and st.session_state.popup_loc:
+    st.session_state.popup_trigger = False
+    open_bpr_drilldown_popup(
+        df_scope=df,
+        active_color=st.session_state.popup_color,
+        active_loc=st.session_state.popup_loc,
+        bpr_date=st.session_state.selected_bpr_date or "-",
+        mkt_filter=st.session_state.selected_market_filter,
+    )
+
 # ==============================================================================
-# 8. VIEW 1: EXECUTIVE SUMMARY (KPI + TREND 7 HARI + HORIZONTAL BAR + TOP 10)
+# 9. VIEW 1: EXECUTIVE SUMMARY (KPI + TREND 7 HARI + HORIZONTAL BAR + TOP 10)
 # ==============================================================================
 def render_trend_charts(trend_df: pd.DataFrame, loc_label: str, mkt_label: str):
     tr1, tr2 = st.columns(2)
@@ -951,7 +1136,7 @@ def render_trend_charts(trend_df: pd.DataFrame, loc_label: str, mkt_label: str):
 
 
 def render_bpr_bar_section(sub_df: pd.DataFrame, loc_name: str, chart_key: str):
-    """Horizontal Bar Chart dengan format label %|jml titik."""
+    """Horizontal Bar Chart (% | Jumlah Titik). Klik warna memunculkan Modal Pop-up peringkat LDC/Depo."""
     active_sub = sub_df[~sub_df["_excluded"]] if not sub_df.empty else sub_df
     counts = [int((active_sub["_color"] == c).sum()) if not active_sub.empty else 0 for c in ORDER]
     total = sum(counts)
@@ -1000,7 +1185,7 @@ def render_bpr_bar_section(sub_df: pd.DataFrame, loc_name: str, chart_key: str):
     event = st.plotly_chart(
         fig,
         use_container_width=True,
-        key=chart_key,
+        key=f"{chart_key}_{st.session_state.bar_chart_rev}",
         on_select="rerun",
         selection_mode="points",
     )
@@ -1008,21 +1193,11 @@ def render_bpr_bar_section(sub_df: pd.DataFrame, loc_name: str, chart_key: str):
         pt = event.selection["points"][0]
         idx = pt.get("point_number")
         if idx is not None and 0 <= idx < len(ORDER):
-            clicked_color = ORDER[idx]
-            if clicked_color == "Moss":
-                dest = "Discontinuing Stock"
-            elif clicked_color == "Tosca":
-                dest = "Undefined Stock"
-            elif clicked_color in ["Black", "Green"]:
-                dest = "Shortage Stock"
-            elif clicked_color in ["Yellow", "Red", "Blue"]:
-                dest = "On Stock"
-            else:
-                dest = "Excess Stock"
-
-            st.session_state.active_view = dest
-            st.session_state.chart_color = clicked_color
-            st.session_state.chart_loc = loc_name
+            st.session_state.popup_trigger = True
+            st.session_state.popup_color = ORDER[idx]
+            st.session_state.popup_loc = loc_name
+            st.session_state.popup_dest = None
+            st.session_state.bar_chart_rev += 1
             st.rerun()
 
 
@@ -1125,12 +1300,12 @@ if st.session_state.active_view == "Executive Summary":
         with ch1:
             with st.container(border=True):
                 st.markdown("**BPR Color at LDC**")
-                st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC, LDC-LP, LDC-PPI, serta MT IA Jakarta & IA Surabaya. Klik batang untuk membuka detail.")
+                st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC, LDC-LP, LDC-PPI, serta MT IA Jakarta & IA Surabaya. Klik warna untuk membuka pop-up peringkat LDC.")
                 render_bpr_bar_section(ldc_df, "LDC", "bar_ldc")
         with ch2:
             with st.container(border=True):
                 st.markdown("**BPR Color at Depo**")
-                st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk Depo serta MT IA Jabar & IA Semarang. Klik batang untuk membuka detail.")
+                st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk Depo serta MT IA Jabar & IA Semarang. Klik warna untuk membuka pop-up peringkat Depo.")
                 render_bpr_bar_section(depo_df, "Depo", "bar_depo")
 
         t1, t2 = st.columns(2)
@@ -1160,7 +1335,7 @@ if st.session_state.active_view == "Executive Summary":
     elif loc_filter == "LDC":
         with st.container(border=True):
             st.markdown("**BPR Color at LDC**")
-            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC, LDC-LP, LDC-PPI, serta MT IA Jakarta & IA Surabaya. Klik batang untuk membuka detail.")
+            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC, LDC-LP, LDC-PPI, serta MT IA Jakarta & IA Surabaya. Klik warna untuk membuka pop-up peringkat LDC.")
             render_bpr_bar_section(ldc_df, "LDC", "bar_ldc_only")
 
         t1, t2 = st.columns(2)
@@ -1178,7 +1353,7 @@ if st.session_state.active_view == "Executive Summary":
     else:
         with st.container(border=True):
             st.markdown("**BPR Color at Depo**")
-            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk Depo serta MT IA Jabar & IA Semarang. Klik batang untuk membuka detail.")
+            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk Depo serta MT IA Jabar & IA Semarang. Klik warna untuk membuka pop-up peringkat Depo.")
             render_bpr_bar_section(depo_df, "Depo", "bar_depo_only")
 
         t1, t2 = st.columns(2)
@@ -1194,7 +1369,7 @@ if st.session_state.active_view == "Executive Summary":
                 render_top10_table(depo_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
 
 # ==============================================================================
-# 9. VIEW 2-6: CATEGORY VIEWS (SHORTAGE, ON STOCK, EXCESS, UNDEFINED, DISCONTINUING)
+# 10. VIEW 2-6: CATEGORY VIEWS (AKSES LANGSUNG DARI MENU SIDEBAR)
 # ==============================================================================
 elif st.session_state.active_view in [
     "Shortage Stock", "On Stock", "Excess Stock", "Undefined Stock", "Discontinuing Stock"
@@ -1208,20 +1383,12 @@ elif st.session_state.active_view in [
         "Discontinuing Stock": ["Moss"],
     }
     target_colors = conf_map[view_name]
-    active_color = st.session_state.chart_color
-    active_loc = st.session_state.chart_loc
     global_loc = st.session_state.selected_loc_filter
 
     cat_df = valid_df.copy()
     if not cat_df.empty:
-        if active_color:
-            cat_df = cat_df[cat_df["_color"] == active_color]
-        else:
-            cat_df = cat_df[cat_df["_color"].isin(target_colors)]
-
-        if active_loc:
-            cat_df = cat_df[cat_df["_exec_loc"] == active_loc]
-        elif global_loc in ["LDC", "Depo"]:
+        cat_df = cat_df[cat_df["_color"].isin(target_colors)]
+        if global_loc in ["LDC", "Depo"]:
             cat_df = cat_df[cat_df["_exec_loc"] == global_loc]
 
         cat_df["_group_clean"] = cat_df["Group Item"].replace("", "(Blank)")
@@ -1230,32 +1397,20 @@ elif st.session_state.active_view in [
         groups = []
 
     with st.container(border=True):
-        f_col1, f_col2 = st.columns([3, 1])
-        with f_col1:
-            selected_group = st.selectbox(
-                f"Cari / Pilih Group Item ({len(groups):,} Group Item tersedia)",
-                options=["All Groups"] + groups,
-                index=0,
-            )
-        with f_col2:
-            if active_color or active_loc:
-                st.write("")
-                if st.button("Hapus Filter Grafik", use_container_width=True):
-                    st.session_state.chart_color = None
-                    st.session_state.chart_loc = None
-                    st.rerun()
+        selected_group = st.selectbox(
+            f"Cari / Pilih Group Item ({len(groups):,} Group Item tersedia)",
+            options=["All Groups"] + groups,
+            index=0,
+        )
 
     if not cat_df.empty and selected_group != "All Groups":
         cat_df = cat_df[cat_df["_group_clean"] == selected_group]
 
     is_disc = view_name == "Discontinuing Stock"
-    rule_txt = "identifikasi [PO], tanpa rasio Norm" if is_disc else (
-        f"Detail warna {LABEL.get(active_color, active_color)}" if active_color else ", ".join(target_colors)
-    )
+    rule_txt = "identifikasi [PO], tanpa rasio Norm" if is_disc else ", ".join(target_colors)
     info_str = f"**{len(cat_df):,} baris** • **{len(groups)} Group Item** • {rule_txt}"
-    effective_loc = active_loc or (global_loc if global_loc in ["LDC", "Depo"] else None)
-    if effective_loc:
-        info_str += f" • **{effective_loc}**"
+    if global_loc in ["LDC", "Depo"]:
+        info_str += f" • **{global_loc}**"
     if st.session_state.selected_market_filter != "Semua Market":
         info_str += f" • Market **{st.session_state.selected_market_filter}**"
     if is_disc:
@@ -1301,7 +1456,7 @@ elif st.session_state.active_view in [
             st.dataframe(styled_cat, hide_index=True, use_container_width=True, height=520)
 
 # ==============================================================================
-# 10. VIEW 7: INTERSWITCH RECOMMENDATION (REPLIKA EXACT RUNINTER DI INDEX.HTML)
+# 11. VIEW 7: INTERSWITCH RECOMMENDATION (REPLIKA EXACT RUNINTER DI INDEX.HTML)
 # ==============================================================================
 elif st.session_state.active_view == "Interswitch Recommendation":
     def run_interswitch_exact(df_all: pd.DataFrame) -> pd.DataFrame:
@@ -1425,7 +1580,7 @@ elif st.session_state.active_view == "Interswitch Recommendation":
             st.dataframe(disp_inter, hide_index=True, use_container_width=True, height=520)
 
 # ==============================================================================
-# 11. VIEW 8: UNKNOWN DATA (REPLIKA EXACT RENDERUNKNOWN DI INDEX.HTML)
+# 12. VIEW 8: UNKNOWN DATA (REPLIKA EXACT RENDERUNKNOWN DI INDEX.HTML)
 # ==============================================================================
 elif st.session_state.active_view == "Unknown Data":
     known_loc = {"LDC", "Depo", "Agen", "LDC-PPI", "MT", "LDC-LP", "Plant"}
