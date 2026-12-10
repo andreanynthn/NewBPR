@@ -77,7 +77,7 @@ CANONICAL_PARQUET_COLS = [
 ]
 
 # ==============================================================================
-# 2. KONEKSI GOOGLE DRIVE (READ & WRITE), ETL PARSER & KONVERSI PARQUET
+# 2. KONEKSI GOOGLE DRIVE (READ & WRITE), KATALOG PARQUET & ETL PARSER
 # ==============================================================================
 def get_drive_service():
     cfg = st.secrets["gcp_oauth"]
@@ -90,6 +90,26 @@ def get_drive_service():
     )
     creds.refresh(Request())
     return build("drive", "v3", credentials=creds)
+
+
+def extract_folder_id(raw_val: str) -> str:
+    """Otomatis mengekstrak ID folder meskipun yang dimasukkan berupa URL lengkap."""
+    s = str(raw_val or "").strip()
+    m = re.search(r"/folders/([a-zA-Z0-9_-]+)", s)
+    return m.group(1) if m else s
+
+
+def parse_date_from_filename(fname: str, fallback_iso: str = "") -> str:
+    """Ekstrak tanggal YYYY-MM-DD dari nama file (misal BPR_ALL _2026-12-10.parquet)."""
+    m_iso = re.search(r"(\d{4}-\d{2}-\d{2})", str(fname))
+    if m_iso:
+        return m_iso.group(1)
+    m_compact = re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)", str(fname))
+    if m_compact:
+        return f"{m_compact.group(1)}-{m_compact.group(2)}-{m_compact.group(3)}"
+    if fallback_iso and len(fallback_iso) >= 10:
+        return fallback_iso[:10]
+    return datetime.now().strftime("%Y-%m-%d")
 
 
 def normalize_header(val) -> str:
@@ -190,17 +210,14 @@ def standardize_bpr_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     else:
         df["BPRDate"] = ""
 
-    # Simpan nilai asli (bisa NaN) untuk validasi Unknown Data & Excluded
     df["Norm_raw"] = to_number_or_nan(raw_df[col_map["Norm"]])
     df["Stock_raw"] = to_number_or_nan(raw_df[col_map["Stock"]])
 
-    # Nilai numerik siap hitung (NaN -> 0 sesuai fungsi num() di Index.html)
     df["Norm"] = df["Norm_raw"].fillna(0.0)
     df["Stock"] = df["Stock_raw"].fillna(0.0)
     df["Physical BP"] = to_number_or_nan(raw_df[col_map["Physical BP"]]).fillna(0.0) if col_map["Physical BP"] else 0.0
     df["GIT Transfer"] = to_number_or_nan(raw_df[col_map["GIT Transfer"]]).fillna(0.0) if col_map["GIT Transfer"] else 0.0
 
-    # Kolom sintetis Site untuk MT
     df["Site"] = np.where(
         df["Location_Type"].str.upper() == "MT",
         df["Destination"].str.upper(),
@@ -266,7 +283,7 @@ def convert_df_to_parquet_bytes(df: pd.DataFrame) -> bytes:
 
 
 def upload_parquet_to_drive(folder_id: str, filename: str, parquet_bytes: bytes) -> str:
-    """Langsung menyimpan (atau menimpa jika tanggal sama) file Parquet ke Google Drive Source Folder."""
+    """Menyimpan (atau menimpa jika tanggal sama) file Parquet ke Google Drive Source Folder."""
     service = get_drive_service()
     safe_name = filename.replace("'", "\\'")
     query = f"'{folder_id}' in parents and name = '{safe_name}' and trashed = false"
@@ -304,31 +321,50 @@ def upload_parquet_to_drive(folder_id: str, filename: str, parquet_bytes: bytes)
         return "tersimpan otomatis ke Google Drive"
 
 
-@st.cache_data(ttl=3600, show_spinner="Memeriksa file BPR di Google Drive...")
-def load_latest_bpr_data(folder_id: str):
+@st.cache_data(ttl=3600, show_spinner="Memeriksa daftar file BPR di Google Drive...")
+def list_bpr_parquet_catalog(folder_id: str) -> list:
+    """Mengambil seluruh file BPR di Drive dan mengurutkannya berdasarkan tanggal BPR terbaru (DESC)."""
     service = get_drive_service()
     query = f"'{folder_id}' in parents and trashed = false"
     res = service.files().list(
         q=query,
         orderBy="modifiedTime desc",
-        pageSize=100,
+        pageSize=200,
         fields="files(id, name, mimeType, modifiedTime)",
         supportsAllDrives=True,
         includeItemsFromAllDrives=True,
     ).execute()
 
     files = res.get("files", [])
-    candidate = next(
-        (
-            f for f in files
-            if re.search(r"\.(parquet|xlsx|xls|csv)$", str(f.get("name", "")), re.I)
-        ),
-        None,
-    )
-    if not candidate:
-        return create_empty_bpr_df(), None, None, None
+    by_date = {}
 
-    request = service.files().get_media(fileId=candidate["id"])
+    for f in files:
+        fname = str(f.get("name", ""))
+        if not re.search(r"\.(parquet|xlsx|xls|csv)$", fname, re.I):
+            continue
+        mod_iso = str(f.get("modifiedTime", ""))
+        bpr_date = parse_date_from_filename(fname, mod_iso)
+        is_pq = 1 if fname.lower().endswith(".parquet") else 0
+        rank_key = (is_pq, mod_iso)
+
+        if bpr_date not in by_date or rank_key > by_date[bpr_date]["_rank"]:
+            by_date[bpr_date] = {
+                "bpr_date": bpr_date,
+                "id": f["id"],
+                "name": fname,
+                "modifiedTime": mod_iso,
+                "_rank": rank_key,
+            }
+
+    catalog = sorted(by_date.values(), key=lambda x: x["bpr_date"], reverse=True)
+    return catalog
+
+
+@st.cache_data(ttl=3600, show_spinner="Memuat data BPR...")
+def load_bpr_file_by_id(file_id: str, fname: str, mod_time: str):
+    """Mengunduh dan mem-parsing satu file BPR spesifik dari Google Drive."""
+    service = get_drive_service()
+    request = service.files().get_media(fileId=file_id)
     buffer = io.BytesIO()
     downloader = MediaIoBaseDownload(buffer, request)
     done = False
@@ -336,7 +372,6 @@ def load_latest_bpr_data(folder_id: str):
         _, done = downloader.next_chunk()
     buffer.seek(0)
 
-    fname = candidate["name"]
     if fname.lower().endswith(".parquet"):
         raw_df = pd.read_parquet(buffer)
         sheet_used = "PARQUET"
@@ -345,14 +380,47 @@ def load_latest_bpr_data(folder_id: str):
 
     df = standardize_bpr_dataframe(raw_df)
 
-    mod_time = candidate.get("modifiedTime", "-")
     try:
         dt = datetime.fromisoformat(mod_time.replace("Z", "+00:00"))
         mod_time_str = dt.strftime("%d %b %Y %H:%M:%S")
     except Exception:
         mod_time_str = mod_time
 
-    return df, fname, mod_time_str, sheet_used
+    return df, sheet_used, mod_time_str
+
+
+def build_7day_trend_df(catalog: list, target_date: str) -> pd.DataFrame:
+    """Menyusun data tren 7 hari terakhir hingga target_date untuk chart Norm dan Stock."""
+    eligible = [item for item in catalog if item["bpr_date"] <= target_date]
+    eligible_asc = sorted(eligible, key=lambda x: x["bpr_date"])[-7:]
+
+    rows = []
+    for item in eligible_asc:
+        try:
+            day_df, _, _ = load_bpr_file_by_id(item["id"], item["name"], item["modifiedTime"])
+            if day_df.empty:
+                continue
+            ldc_sub = day_df[day_df["_exec_loc"] == "LDC"]
+            depo_sub = day_df[day_df["_exec_loc"] == "Depo"]
+
+            n_ldc = float(ldc_sub["Norm"].sum())
+            n_depo = float(depo_sub["Norm"].sum())
+            s_ldc = float(ldc_sub["Stock"].sum())
+            s_depo = float(depo_sub["Stock"].sum())
+
+            rows.append({
+                "Tanggal": item["bpr_date"],
+                "Norm_LDC": n_ldc,
+                "Norm_Depo": n_depo,
+                "Norm_Total": n_ldc + n_depo,
+                "Stock_LDC": s_ldc,
+                "Stock_Depo": s_depo,
+                "Stock_Total": s_ldc + s_depo,
+            })
+        except Exception:
+            continue
+
+    return pd.DataFrame(rows)
 
 
 # ==============================================================================
@@ -362,16 +430,13 @@ def apply_business_rules(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return create_empty_bpr_df()
 
-    # excluded(r): Norm === 0 && Stock === 0
     df["_excluded"] = (df["Norm_raw"] == 0) & (df["Stock_raw"] == 0)
 
-    # colorOf(r): [PO] -> Moss, sisanya normalisasi spasi Physical BP Color
     is_po = df["SKU_Desc"].str.contains(r"\[PO\]", case=False, regex=True, na=False)
     clean_color = df["Physical BP Color"].str.replace(r"\s+", "", regex=True)
     clean_color = clean_color.replace({"LightBrown": "LightBrown", "DarkGrey": "DarkGrey"})
     df["_color"] = np.where(is_po, "Moss", clean_color)
 
-    # execLocation(r)
     lt_upper = df["Location_Type"].str.upper()
     site_upper = np.where(df["Site"] != "", df["Site"], df["Destination"].str.upper())
     site_series = pd.Series(site_upper, index=df.index)
@@ -384,7 +449,6 @@ def apply_business_rules(df: pd.DataFrame) -> pd.DataFrame:
     )
     df["_exec_loc"] = np.select([cond_ldc, cond_depo], ["LDC", "Depo"], default=None)
 
-    # Rasio BP% display (aman dari pembagian 0 / float infinity)
     safe_norm = df["Norm"].where(df["Norm"] > 0, np.nan)
     ratio_series = ((df["Stock"] / safe_norm) * 100.0).replace([np.inf, -np.inf], np.nan)
     df["_bp_pct"] = np.where(
@@ -573,7 +637,7 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
 
 
 # ==============================================================================
-# 5. STATE MANAGEMENT & SIDEBAR NAVIGASI
+# 5. STATE MANAGEMENT & MUAT KATALOG TANGGAL PARQUET DARI GOOGLE DRIVE
 # ==============================================================================
 if "active_view" not in st.session_state:
     st.session_state.active_view = "Executive Summary"
@@ -583,22 +647,57 @@ if "chart_loc" not in st.session_state:
     st.session_state.chart_loc = None
 if "inter_df" not in st.session_state:
     st.session_state.inter_df = None
-if "uploaded_bpr_df" not in st.session_state:
-    st.session_state.uploaded_bpr_df = None
-if "uploaded_parquet_bytes" not in st.session_state:
-    st.session_state.uploaded_parquet_bytes = None
-if "uploaded_parquet_name" not in st.session_state:
-    st.session_state.uploaded_parquet_name = None
-if "uploaded_meta" not in st.session_state:
-    st.session_state.uploaded_meta = None
-if "drive_save_msg" not in st.session_state:
-    st.session_state.drive_save_msg = None
-if "last_uploaded_sig" not in st.session_state:
-    st.session_state.last_uploaded_sig = None
+if "selected_bpr_date" not in st.session_state:
+    st.session_state.selected_bpr_date = None
+if "upload_feedback" not in st.session_state:
+    st.session_state.upload_feedback = None
 
+drive_catalog = []
+drive_error_msg = None
+try:
+    folder_id = extract_folder_id(st.secrets["BPR_SOURCE_FOLDER_ID"])
+    drive_catalog = list_bpr_parquet_catalog(folder_id)
+except Exception as e:
+    drive_error_msg = str(e)
+
+available_dates = [item["bpr_date"] for item in drive_catalog]
+
+# Default tanggal analisis = tanggal terakhir file parquet (index 0 karena sudah urut DESC)
+if available_dates:
+    if st.session_state.selected_bpr_date not in available_dates:
+        st.session_state.selected_bpr_date = available_dates[0]
+else:
+    st.session_state.selected_bpr_date = None
+
+# ==============================================================================
+# 6. SIDEBAR NAVIGASI & MENU TANGGAL ANALISIS
+# ==============================================================================
 with st.sidebar:
     st.markdown("### 📦 OT REPLENISHMENT - UPA")
     st.caption("BPR Inventory Intelligence")
+    st.divider()
+
+    st.markdown("**📅 Tanggal Analisis**")
+    if available_dates:
+        curr_idx = available_dates.index(st.session_state.selected_bpr_date)
+        chosen_date = st.selectbox(
+            "Pilih Tanggal BPR",
+            options=available_dates,
+            index=curr_idx,
+            label_visibility="collapsed",
+        )
+        if chosen_date != st.session_state.selected_bpr_date:
+            st.session_state.selected_bpr_date = chosen_date
+            st.session_state.inter_df = None
+            st.rerun()
+    else:
+        st.selectbox(
+            "Pilih Tanggal BPR",
+            options=["Belum ada data"],
+            disabled=True,
+            label_visibility="collapsed",
+        )
+
     st.divider()
 
     selected_menu = st.radio(
@@ -615,34 +714,46 @@ with st.sidebar:
         st.rerun()
 
 # ==============================================================================
-# 6. HEADER, UPLOAD EXCEL -> AUTO PARQUET TO GDRIVE & SOURCE LOADER
+# 7. HEADER, MANUAL UPLOAD & CONVERT EXCEL -> PARQUET GDRIVE
 # ==============================================================================
 col_title, col_reset = st.columns([5, 1])
 with col_title:
+    date_badge = f" • Tanggal BPR: **{st.session_state.selected_bpr_date}**" if st.session_state.selected_bpr_date else ""
     st.title(st.session_state.active_view)
-    st.caption("BPR Inventory Intelligence & Replenishment Simulation")
+    st.caption(f"BPR Inventory Intelligence & Replenishment Simulation{date_badge}")
 with col_reset:
     if st.button("Reset Filter", use_container_width=True):
         st.session_state.active_view = "Executive Summary"
         st.session_state.chart_color = None
         st.session_state.chart_loc = None
+        if available_dates:
+            st.session_state.selected_bpr_date = available_dates[0]
         st.rerun()
 
 with st.container(border=True):
-    src_col1, src_col2 = st.columns([1.6, 1])
+    up_col1, up_col2 = st.columns([1.7, 1])
 
-    with src_col1:
-        st.markdown("**Upload Excel BPR (Auto-Convert & Simpan ke Google Drive)**")
+    with up_col1:
+        st.markdown("**Upload File Excel BPR (.xlsx / .xls)**")
         uploaded_excel = st.file_uploader(
-            "Upload file BPR (.xlsx / .xls) untuk konversi otomatis ke BPR_ALL _(TANGGAL).parquet langsung di Google Drive",
+            "Pilih atau drag file Excel BPR ke sini, lalu klik tombol Upload dan Convert di sebelah kanan",
             type=["xlsx", "xls"],
             label_visibility="collapsed",
         )
-        if uploaded_excel is not None:
-            file_sig = f"{uploaded_excel.name}_{uploaded_excel.size}"
-            if st.session_state.last_uploaded_sig != file_sig:
-                with st.spinner("Membaca Excel & mengonversi ke Parquet..."):
+
+    with up_col2:
+        st.markdown("**Konversi & Simpan ke Google Drive**")
+        st.caption("Konversi otomatis ke `BPR_ALL _(BPRDate).parquet` saat tombol diklik.")
+        if st.button("🚀 Upload dan Convert File Excel", type="primary", use_container_width=True):
+            if uploaded_excel is None:
+                st.session_state.upload_feedback = (
+                    "warning",
+                    "Silakan pilih atau drag file Excel (.xlsx / .xls) terlebih dahulu sebelum menekan tombol **Upload dan Convert File Excel**.",
+                )
+            else:
+                with st.spinner("Membaca Excel, mengonversi ke Parquet, dan menyimpan ke Google Drive..."):
                     try:
+                        folder_id = extract_folder_id(st.secrets["BPR_SOURCE_FOLDER_ID"])
                         buf_xl = io.BytesIO(uploaded_excel.getvalue())
                         raw_xl_df, sheet_xl = parse_excel_or_csv_buffer(buf_xl, uploaded_excel.name)
                         clean_xl_df = standardize_bpr_dataframe(raw_xl_df)
@@ -650,170 +761,262 @@ with st.container(border=True):
                         pq_name = f"BPR_ALL _{bpr_date_str}.parquet"
                         pq_bytes = convert_df_to_parquet_bytes(clean_xl_df)
 
-                        st.session_state.uploaded_bpr_df = clean_xl_df
-                        st.session_state.uploaded_parquet_bytes = pq_bytes
-                        st.session_state.uploaded_parquet_name = pq_name
-                        st.session_state.uploaded_meta = (
-                            uploaded_excel.name,
-                            datetime.now().strftime("%d %b %Y %H:%M:%S"),
-                            sheet_xl,
-                        )
-                        st.session_state.last_uploaded_sig = file_sig
+                        save_status = upload_parquet_to_drive(folder_id, pq_name, pq_bytes)
+                        list_bpr_parquet_catalog.clear()
+                        load_bpr_file_by_id.clear()
+
+                        st.session_state.selected_bpr_date = bpr_date_str
                         st.session_state.inter_df = None
+                        st.session_state.upload_feedback = (
+                            "success",
+                            f"File **`{uploaded_excel.name}`** ({len(clean_xl_df):,} baris, Sheet: `{sheet_xl}`) berhasil dikonversi menjadi **`{pq_name}`** dan **{save_status}**.",
+                        )
+                        st.rerun()
+                    except Exception as conv_err:
+                        st.session_state.upload_feedback = (
+                            "error",
+                            f"Gagal upload & convert file Excel: {conv_err}",
+                        )
 
-                        try:
-                            folder_id = str(st.secrets["BPR_SOURCE_FOLDER_ID"]).strip()
-                            save_status = upload_parquet_to_drive(folder_id, pq_name, pq_bytes)
-                            load_latest_bpr_data.clear()
-                            st.session_state.drive_save_msg = (
-                                True,
-                                f"File **`{pq_name}`** berhasil **{save_status}**.",
-                            )
-                        except Exception as drv_err:
-                            st.session_state.drive_save_msg = (
-                                False,
-                                f"Data berhasil dimuat di dashboard, namun gagal simpan otomatis ke Drive: `{drv_err}`",
-                            )
-                    except Exception as up_err:
-                        st.error(f"Gagal memproses file Excel: {up_err}")
-
-    with src_col2:
-        st.markdown("**Google Drive BPR Source**")
-        st.caption("Muat ulang file Parquet terbaru dari Source Folder OT.")
-        b1, b2 = st.columns(2)
-        with b1:
-            if st.button("🔄 Ambil BPR Terbaru", type="primary", use_container_width=True):
-                load_latest_bpr_data.clear()
-                st.session_state.uploaded_bpr_df = None
-                st.session_state.uploaded_parquet_bytes = None
-                st.session_state.uploaded_parquet_name = None
-                st.session_state.drive_save_msg = None
-                st.session_state.last_uploaded_sig = None
-                st.session_state.inter_df = None
-                st.rerun()
-        with b2:
-            if st.session_state.uploaded_parquet_bytes is not None:
-                st.download_button(
-                    f"⬇️ {st.session_state.uploaded_parquet_name}",
-                    data=st.session_state.uploaded_parquet_bytes,
-                    file_name=st.session_state.uploaded_parquet_name,
-                    mime="application/octet-stream",
-                    use_container_width=True,
-                )
-
-    # Tampilkan status sumber data aktif
-    if st.session_state.uploaded_bpr_df is not None:
-        df = st.session_state.uploaded_bpr_df
-        orig_name, up_time, sheet_name = st.session_state.uploaded_meta
-        ok_drive, msg_drive = st.session_state.drive_save_msg or (True, "")
-        if ok_drive:
-            st.success(
-                f"Aktif dari **`{orig_name}`** ({len(df):,} baris, Sheet: `{sheet_name}`) • {msg_drive}"
-            )
+    # Tampilkan notifikasi hasil klik tombol Upload & Convert jika ada
+    if st.session_state.upload_feedback is not None:
+        fb_type, fb_msg = st.session_state.upload_feedback
+        if fb_type == "success":
+            st.success(fb_msg)
+        elif fb_type == "warning":
+            st.warning(fb_msg)
         else:
-            st.warning(
-                f"Aktif dari **`{orig_name}`** ({len(df):,} baris, Sheet: `{sheet_name}`) • {msg_drive}"
-            )
+            st.error(fb_msg)
+
+    # Muat data aktif sesuai Tanggal Analisis yang dipilih di sidebar
+    if drive_error_msg is not None:
+        df = create_empty_bpr_df()
+        st.warning(
+            f"Koneksi Google Drive belum memuat file ({drive_error_msg}). Tampilan dalam mode kosong (*blank*)."
+        )
+    elif not drive_catalog or st.session_state.selected_bpr_date is None:
+        df = create_empty_bpr_df()
+        st.info(
+            "Belum ada file Parquet BPR di Google Drive Source Folder. Tampilan saat ini dalam mode kosong (*blank*) — silakan pilih file Excel BPR lalu klik **Upload dan Convert File Excel**."
+        )
     else:
+        active_meta = next(
+            (x for x in drive_catalog if x["bpr_date"] == st.session_state.selected_bpr_date),
+            drive_catalog[0],
+        )
         try:
-            folder_id = str(st.secrets["BPR_SOURCE_FOLDER_ID"]).strip()
-            df, filename, mod_time, sheet_name = load_latest_bpr_data(folder_id)
-            if df.empty or filename is None:
-                df = create_empty_bpr_df()
-                st.info(
-                    "Belum ada file Parquet BPR di Google Drive Source Folder. Tampilan saat ini dalam mode kosong (*blank*) — silakan upload file Excel BPR di atas."
-                )
-            else:
-                st.info(
-                    f"Berhasil memuat **{len(df):,} baris** dari **`{filename}`** (Sheet: `{sheet_name}`) • Last modified: `{mod_time}`."
-                )
-        except Exception as e:
-            df = create_empty_bpr_df()
-            st.warning(
-                f"Koneksi Google Drive belum memuat file ({e}). Tampilan dalam mode kosong (*blank*) — silakan upload file Excel BPR di atas."
+            df, sheet_name, mod_time = load_bpr_file_by_id(
+                active_meta["id"], active_meta["name"], active_meta["modifiedTime"]
             )
+            st.info(
+                f"Menampilkan Tanggal Analisis **`{active_meta['bpr_date']}`** • Sumber: **`{active_meta['name']}`** ({len(df):,} baris, Sheet: `{sheet_name}`) • Last modified: `{mod_time}`."
+            )
+        except Exception as load_err:
+            df = create_empty_bpr_df()
+            st.error(f"Gagal memuat file `{active_meta['name']}`: {load_err}")
 
 valid_df = df[~df["_excluded"]].copy() if not df.empty else create_empty_bpr_df()
 
 # ==============================================================================
-# 7. VIEW 1: EXECUTIVE SUMMARY
+# 8. VIEW 1: EXECUTIVE SUMMARY (KPI + TREND 7 HARI + HORIZONTAL BAR + TOP 10)
 # ==============================================================================
-def render_pie_section(sub_df: pd.DataFrame, loc_name: str, chart_key: str):
+def render_trend_charts(trend_df: pd.DataFrame):
+    tr1, tr2 = st.columns(2)
+
+    with tr1:
+        with st.container(border=True):
+            st.markdown("**Trend Norm 7 Hari (KRT)**")
+            st.caption("Pergerakan total Norm 7 hari terakhir hingga Tanggal Analisis (Total LDC + Depo, LDC, dan Depo).")
+            if trend_df.empty:
+                st.info("Belum ada data historis untuk menampilkan tren Norm 7 hari.")
+            else:
+                max_n = float(trend_df["Norm_Total"].max()) if len(trend_df) > 0 else 0.0
+                fig_norm = go.Figure()
+                fig_norm.add_trace(
+                    go.Scatter(
+                        x=trend_df["Tanggal"],
+                        y=trend_df["Norm_Total"],
+                        mode="lines+markers+text",
+                        name="Total (LDC+Depo)",
+                        text=[f"{v:,.0f}" for v in trend_df["Norm_Total"]],
+                        textposition="top center",
+                        line=dict(color="#FCCD64", width=3),
+                        marker=dict(size=8, color="#FCCD64"),
+                        hovertemplate="Tanggal: %{x}<br>Total Norm: %{y:,.0f} KRT<extra></extra>",
+                    )
+                )
+                fig_norm.add_trace(
+                    go.Scatter(
+                        x=trend_df["Tanggal"],
+                        y=trend_df["Norm_LDC"],
+                        mode="lines+markers",
+                        name="LDC",
+                        line=dict(color="#38BDF8", width=2, dash="dot"),
+                        marker=dict(size=6, color="#38BDF8"),
+                        hovertemplate="Tanggal: %{x}<br>Norm LDC: %{y:,.0f} KRT<extra></extra>",
+                    )
+                )
+                fig_norm.add_trace(
+                    go.Scatter(
+                        x=trend_df["Tanggal"],
+                        y=trend_df["Norm_Depo"],
+                        mode="lines+markers",
+                        name="Depo",
+                        line=dict(color="#34D399", width=2, dash="dash"),
+                        marker=dict(size=6, color="#34D399"),
+                        hovertemplate="Tanggal: %{x}<br>Norm Depo: %{y:,.0f} KRT<extra></extra>",
+                    )
+                )
+                fig_norm.update_layout(
+                    height=270,
+                    margin=dict(t=20, b=10, l=10, r=10),
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                    xaxis=dict(type="category", showgrid=False),
+                    yaxis=dict(
+                        range=[0, max_n * 1.25 if max_n > 0 else 10],
+                        gridcolor="rgba(128,128,128,0.2)",
+                        separatethousands=True,
+                    ),
+                )
+                st.plotly_chart(fig_norm, use_container_width=True, key="trend_norm_7d")
+
+    with tr2:
+        with st.container(border=True):
+            st.markdown("**Trend Stock 7 Hari (KRT)**")
+            st.caption("Pergerakan total Stock 7 hari terakhir hingga Tanggal Analisis (Total LDC + Depo, LDC, dan Depo).")
+            if trend_df.empty:
+                st.info("Belum ada data historis untuk menampilkan tren Stock 7 hari.")
+            else:
+                max_s = float(trend_df["Stock_Total"].max()) if len(trend_df) > 0 else 0.0
+                fig_stock = go.Figure()
+                fig_stock.add_trace(
+                    go.Scatter(
+                        x=trend_df["Tanggal"],
+                        y=trend_df["Stock_Total"],
+                        mode="lines+markers+text",
+                        name="Total (LDC+Depo)",
+                        text=[f"{v:,.0f}" for v in trend_df["Stock_Total"]],
+                        textposition="top center",
+                        line=dict(color="#6FDBE3", width=3),
+                        marker=dict(size=8, color="#6FDBE3"),
+                        hovertemplate="Tanggal: %{x}<br>Total Stock: %{y:,.0f} KRT<extra></extra>",
+                    )
+                )
+                fig_stock.add_trace(
+                    go.Scatter(
+                        x=trend_df["Tanggal"],
+                        y=trend_df["Stock_LDC"],
+                        mode="lines+markers",
+                        name="LDC",
+                        line=dict(color="#38BDF8", width=2, dash="dot"),
+                        marker=dict(size=6, color="#38BDF8"),
+                        hovertemplate="Tanggal: %{x}<br>Stock LDC: %{y:,.0f} KRT<extra></extra>",
+                    )
+                )
+                fig_stock.add_trace(
+                    go.Scatter(
+                        x=trend_df["Tanggal"],
+                        y=trend_df["Stock_Depo"],
+                        mode="lines+markers",
+                        name="Depo",
+                        line=dict(color="#34D399", width=2, dash="dash"),
+                        marker=dict(size=6, color="#34D399"),
+                        hovertemplate="Tanggal: %{x}<br>Stock Depo: %{y:,.0f} KRT<extra></extra>",
+                    )
+                )
+                fig_stock.update_layout(
+                    height=270,
+                    margin=dict(t=20, b=10, l=10, r=10),
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                    xaxis=dict(type="category", showgrid=False),
+                    yaxis=dict(
+                        range=[0, max_s * 1.25 if max_s > 0 else 10],
+                        gridcolor="rgba(128,128,128,0.2)",
+                        separatethousands=True,
+                    ),
+                )
+                st.plotly_chart(fig_stock, use_container_width=True, key="trend_stock_7d")
+
+
+def render_bpr_bar_section(sub_df: pd.DataFrame, loc_name: str, chart_key: str):
+    """Horizontal Bar Chart pengganti Pie Chart dengan format label %|jml titik."""
     active_sub = sub_df[~sub_df["_excluded"]] if not sub_df.empty else sub_df
     counts = [int((active_sub["_color"] == c).sum()) if not active_sub.empty else 0 for c in ORDER]
     total = sum(counts)
     labels_display = [LABEL.get(c, c) for c in ORDER]
+    bar_text = [
+        f"{(cnt / total * 100.0) if total > 0 else 0.0:.1f}% | {cnt:,}"
+        for cnt in counts
+    ]
+    max_cnt = max(counts) if counts else 0
 
     fig = go.Figure(
         data=[
-            go.Pie(
-                labels=labels_display,
-                values=counts,
-                hole=0.52,
+            go.Bar(
+                x=counts,
+                y=labels_display,
+                orientation="h",
+                text=bar_text,
+                textposition="outside",
+                cliponaxis=False,
                 marker=dict(
-                    colors=[COLORS[c] for c in ORDER],
-                    line=dict(color="#FFFFFF", width=2),
+                    color=[COLORS[c] for c in ORDER],
+                    line=dict(color="rgba(255,255,255,0.4)", width=1),
                 ),
-                textinfo="none",
-                hovertemplate="%{label}: %{value:,} titik (%{percent})<extra></extra>",
+                hovertemplate="<b>%{y}</b><br>Distribusi: %{text}<extra></extra>",
             )
         ]
     )
     fig.update_layout(
         showlegend=False,
-        margin=dict(t=10, b=10, l=10, r=10),
-        height=270,
+        margin=dict(t=10, b=10, l=10, r=85),
+        height=340,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(
+            range=[0, max_cnt * 1.32 if max_cnt > 0 else 10],
+            showgrid=True,
+            gridcolor="rgba(128,128,128,0.2)",
+            zeroline=False,
+        ),
+        yaxis=dict(
+            autorange="reversed",
+            showgrid=False,
+        ),
     )
 
-    c_pie, c_leg = st.columns([1.15, 1])
-    with c_pie:
-        event = st.plotly_chart(
-            fig,
-            use_container_width=True,
-            key=chart_key,
-            on_select="rerun",
-            selection_mode="points",
-        )
-        if total > 0 and event and getattr(event, "selection", None) and event.selection.get("points"):
-            pt = event.selection["points"][0]
-            idx = pt.get("point_number")
-            if idx is not None and 0 <= idx < len(ORDER):
-                clicked_color = ORDER[idx]
-                if clicked_color == "Moss":
-                    dest = "Discontinuing Stock"
-                elif clicked_color == "Tosca":
-                    dest = "Undefined Stock"
-                elif clicked_color in ["Black", "Green"]:
-                    dest = "Shortage Stock"
-                elif clicked_color in ["Yellow", "Red", "Blue"]:
-                    dest = "On Stock"
-                else:
-                    dest = "Excess Stock"
+    event = st.plotly_chart(
+        fig,
+        use_container_width=True,
+        key=chart_key,
+        on_select="rerun",
+        selection_mode="points",
+    )
+    # Tangkap klik batang bar untuk drill-down ke halaman kategori
+    if total > 0 and event and getattr(event, "selection", None) and event.selection.get("points"):
+        pt = event.selection["points"][0]
+        idx = pt.get("point_number")
+        if idx is not None and 0 <= idx < len(ORDER):
+            clicked_color = ORDER[idx]
+            if clicked_color == "Moss":
+                dest = "Discontinuing Stock"
+            elif clicked_color == "Tosca":
+                dest = "Undefined Stock"
+            elif clicked_color in ["Black", "Green"]:
+                dest = "Shortage Stock"
+            elif clicked_color in ["Yellow", "Red", "Blue"]:
+                dest = "On Stock"
+            else:
+                dest = "Excess Stock"
 
-                st.session_state.active_view = dest
-                st.session_state.chart_color = clicked_color
-                st.session_state.chart_loc = loc_name
-                st.rerun()
-
-    with c_leg:
-        leg_rows = []
-        for c, cnt in zip(ORDER, counts):
-            pct = (cnt / total * 100.0) if total > 0 else 0.0
-            leg_rows.append({
-                "Color": LABEL.get(c, c),
-                "%": f"{pct:.1f}%",
-                "Titik": f"{cnt:,}",
-                "_raw_c": c,
-            })
-        leg_df = pd.DataFrame(leg_rows)
-        styled_leg = leg_df[["Color", "%", "Titik"]].style.apply(
-            lambda s: [
-                f"background-color: {COLORS[leg_df.loc[i, '_raw_c']]}; color: {FONTS[leg_df.loc[i, '_raw_c']]}; font-weight: bold;"
-                for i in s.index
-            ],
-            subset=["Color"],
-        )
-        st.dataframe(styled_leg, hide_index=True, use_container_width=True, height=270)
+            st.session_state.active_view = dest
+            st.session_state.chart_color = clicked_color
+            st.session_state.chart_loc = loc_name
+            st.rerun()
 
 
 def render_top10_table(sub_df: pd.DataFrame, cats: list, mode: str):
@@ -891,18 +1094,26 @@ if st.session_state.active_view == "Executive Summary":
             c_a.metric("Total Norm", f"{(norm_l + norm_d):,.0f}")
             c_b.metric("Total Stock", f"{(stock_l + stock_d):,.0f}")
 
-    # 2 Pie Charts (LDC & Depo)
+    # 2 Trend Charts 7 Hari (Norm & Stock) di atas BPR Color Bar Chart
+    trend_7d_df = (
+        build_7day_trend_df(drive_catalog, st.session_state.selected_bpr_date)
+        if drive_catalog and st.session_state.selected_bpr_date
+        else pd.DataFrame()
+    )
+    render_trend_charts(trend_7d_df)
+
+    # 2 Horizontal Bar Charts (LDC & Depo) dengan format label %|jml titik
     ch1, ch2 = st.columns(2)
     with ch1:
         with st.container(border=True):
             st.markdown("**BPR Color at LDC**")
-            st.caption("Persentase distribusi Physical BP Color untuk LDC, LDC-LP, LDC-PPI, serta MT IA Jakarta & IA Surabaya. Klik segmen untuk membuka detail.")
-            render_pie_section(ldc_df, "LDC", "pie_ldc")
+            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC, LDC-LP, LDC-PPI, serta MT IA Jakarta & IA Surabaya. Klik batang untuk membuka detail.")
+            render_bpr_bar_section(ldc_df, "LDC", "bar_ldc")
     with ch2:
         with st.container(border=True):
             st.markdown("**BPR Color at Depo**")
-            st.caption("Persentase distribusi Physical BP Color untuk Depo serta MT IA Jabar & IA Semarang. Klik segmen untuk membuka detail.")
-            render_pie_section(depo_df, "Depo", "pie_depo")
+            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk Depo serta MT IA Jabar & IA Semarang. Klik batang untuk membuka detail.")
+            render_bpr_bar_section(depo_df, "Depo", "bar_depo")
 
     # 4 Tabel Top 10
     t1, t2 = st.columns(2)
@@ -930,7 +1141,7 @@ if st.session_state.active_view == "Executive Summary":
             render_top10_table(depo_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
 
 # ==============================================================================
-# 8. VIEW 2-6: CATEGORY VIEWS (SHORTAGE, ON STOCK, EXCESS, UNDEFINED, DISCONTINUING)
+# 9. VIEW 2-6: CATEGORY VIEWS (SHORTAGE, ON STOCK, EXCESS, UNDEFINED, DISCONTINUING)
 # ==============================================================================
 elif st.session_state.active_view in [
     "Shortage Stock", "On Stock", "Excess Stock", "Undefined Stock", "Discontinuing Stock"
@@ -973,7 +1184,7 @@ elif st.session_state.active_view in [
         with f_col2:
             if active_color or active_loc:
                 st.write("")
-                if st.button("Hapus Filter Pie Chart", use_container_width=True):
+                if st.button("Hapus Filter Grafik", use_container_width=True):
                     st.session_state.chart_color = None
                     st.session_state.chart_loc = None
                     st.rerun()
@@ -1031,7 +1242,7 @@ elif st.session_state.active_view in [
             st.dataframe(styled_cat, hide_index=True, use_container_width=True, height=520)
 
 # ==============================================================================
-# 9. VIEW 7: INTERSWITCH RECOMMENDATION (REPLIKA EXACT RUNINTER DI INDEX.HTML)
+# 10. VIEW 7: INTERSWITCH RECOMMENDATION (REPLIKA EXACT RUNINTER DI INDEX.HTML)
 # ==============================================================================
 elif st.session_state.active_view == "Interswitch Recommendation":
     def run_interswitch_exact(df_all: pd.DataFrame) -> pd.DataFrame:
@@ -1118,7 +1329,7 @@ elif st.session_state.active_view == "Interswitch Recommendation":
 
         if st.session_state.inter_df is None or st.session_state.inter_df.empty:
             if df.empty:
-                st.info("Belum ada data BPR. Upload file Excel BPR di atas terlebih dahulu.")
+                st.info("Belum ada data BPR. Pilih file Excel BPR lalu klik **Upload dan Convert File Excel** di atas.")
             elif st.session_state.inter_df is None:
                 st.info("Klik tombol **Generate** untuk menghitung simulasi.")
             else:
@@ -1155,7 +1366,7 @@ elif st.session_state.active_view == "Interswitch Recommendation":
             st.dataframe(disp_inter, hide_index=True, use_container_width=True, height=520)
 
 # ==============================================================================
-# 10. VIEW 8: UNKNOWN DATA (REPLIKA EXACT RENDERUNKNOWN DI INDEX.HTML)
+# 11. VIEW 8: UNKNOWN DATA (REPLIKA EXACT RENDERUNKNOWN DI INDEX.HTML)
 # ==============================================================================
 elif st.session_state.active_view == "Unknown Data":
     known_loc = {"LDC", "Depo", "Agen", "LDC-PPI", "MT", "LDC-LP", "Plant"}
