@@ -99,17 +99,19 @@ def extract_folder_id(raw_val: str) -> str:
     return m.group(1) if m else s
 
 
-def parse_date_from_filename(fname: str, fallback_iso: str = "") -> str:
-    """Ekstrak tanggal YYYY-MM-DD dari nama file (misal BPR_ALL _2026-12-10.parquet)."""
-    m_iso = re.search(r"(\d{4}-\d{2}-\d{2})", str(fname))
+def parse_date_from_filename(fname: str) -> str | None:
+    """Ekstrak tanggal YYYY-MM-DD murni dari nama file Parquet (misal BPR_ALL _2026-12-10.parquet)."""
+    s = str(fname or "")
+    m_iso = re.search(r"(\d{4}-\d{2}-\d{2})", s)
     if m_iso:
         return m_iso.group(1)
-    m_compact = re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)", str(fname))
+    m_dmy = re.search(r"(\d{2})-(\d{2})-(\d{4})", s)
+    if m_dmy:
+        return f"{m_dmy.group(3)}-{m_dmy.group(2)}-{m_dmy.group(1)}"
+    m_compact = re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)", s)
     if m_compact:
         return f"{m_compact.group(1)}-{m_compact.group(2)}-{m_compact.group(3)}"
-    if fallback_iso and len(fallback_iso) >= 10:
-        return fallback_iso[:10]
-    return datetime.now().strftime("%Y-%m-%d")
+    return None
 
 
 def normalize_header(val) -> str:
@@ -167,13 +169,13 @@ def to_number_or_nan(series: pd.Series) -> pd.Series:
 def create_empty_bpr_df() -> pd.DataFrame:
     """Menghasilkan kerangka DataFrame kosong agar UI tetap tampil blank tanpa error."""
     cols = CANONICAL_PARQUET_COLS + [
-        "Norm_raw", "Stock_raw", "Site", "_excluded", "_color", "_exec_loc", "_bp_pct"
+        "Norm_raw", "Stock_raw", "Site", "_excluded", "_color", "_exec_loc", "_market", "_bp_pct"
     ]
     return pd.DataFrame(columns=cols)
 
 
 def standardize_bpr_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
-    """Membersihkan raw dataframe menjadi struktur standar + aturan bisnis Index.html."""
+    """Membersihkan raw dataframe menjadi struktur standar + aturan bisnis Index.html & Market."""
     if len(raw_df) > 500000:
         raise ValueError("Jumlah baris melebihi batas aman 500.000 baris.")
 
@@ -321,41 +323,46 @@ def upload_parquet_to_drive(folder_id: str, filename: str, parquet_bytes: bytes)
         return "tersimpan otomatis ke Google Drive"
 
 
-@st.cache_data(ttl=3600, show_spinner="Memeriksa daftar file BPR di Google Drive...")
+@st.cache_data(ttl=3600, show_spinner="Memeriksa daftar file Parquet BPR di Google Drive...")
 def list_bpr_parquet_catalog(folder_id: str) -> list:
-    """Mengambil seluruh file BPR di Drive dan mengurutkannya berdasarkan tanggal BPR terbaru (DESC)."""
+    """Mengambil daftar file Parquet di Drive dan mengurutkannya berdasarkan tanggal pada NAMA FILE (DESC)."""
     service = get_drive_service()
     query = f"'{folder_id}' in parents and trashed = false"
     res = service.files().list(
         q=query,
-        orderBy="modifiedTime desc",
-        pageSize=200,
+        pageSize=1000,
         fields="files(id, name, mimeType, modifiedTime)",
         supportsAllDrives=True,
         includeItemsFromAllDrives=True,
     ).execute()
 
     files = res.get("files", [])
-    by_date = {}
+    parquet_files = [f for f in files if str(f.get("name", "")).lower().endswith(".parquet")]
+    target_files = parquet_files if parquet_files else [
+        f for f in files if re.search(r"\.(xlsx|xls|csv)$", str(f.get("name", "")), re.I)
+    ]
 
-    for f in files:
+    by_date = {}
+    for f in target_files:
         fname = str(f.get("name", ""))
-        if not re.search(r"\.(parquet|xlsx|xls|csv)$", fname, re.I):
-            continue
         mod_iso = str(f.get("modifiedTime", ""))
-        bpr_date = parse_date_from_filename(fname, mod_iso)
+        parsed_date = parse_date_from_filename(fname)
+        if not parsed_date:
+            parsed_date = mod_iso[:10] if len(mod_iso) >= 10 else datetime.now().strftime("%Y-%m-%d")
+
         is_pq = 1 if fname.lower().endswith(".parquet") else 0
         rank_key = (is_pq, mod_iso)
 
-        if bpr_date not in by_date or rank_key > by_date[bpr_date]["_rank"]:
-            by_date[bpr_date] = {
-                "bpr_date": bpr_date,
+        if parsed_date not in by_date or rank_key > by_date[parsed_date]["_rank"]:
+            by_date[parsed_date] = {
+                "bpr_date": parsed_date,
                 "id": f["id"],
                 "name": fname,
                 "modifiedTime": mod_iso,
                 "_rank": rank_key,
             }
 
+    # Urutkan murni berdasarkan tanggal dari NAMA FILE PARQUET terbaru (DESC)
     catalog = sorted(by_date.values(), key=lambda x: x["bpr_date"], reverse=True)
     return catalog
 
@@ -389,8 +396,10 @@ def load_bpr_file_by_id(file_id: str, fname: str, mod_time: str):
     return df, sheet_used, mod_time_str
 
 
-def build_7day_trend_df(catalog: list, target_date: str) -> pd.DataFrame:
-    """Menyusun data tren 7 hari terakhir hingga target_date untuk chart Norm dan Stock."""
+def build_7day_trend_df(
+    catalog: list, target_date: str, loc_filter: str, market_filter: str
+) -> pd.DataFrame:
+    """Menyusun data tren 7 hari terakhir (1 garis total sesuai filter Lokasi & Market)."""
     eligible = [item for item in catalog if item["bpr_date"] <= target_date]
     eligible_asc = sorted(eligible, key=lambda x: x["bpr_date"])[-7:]
 
@@ -400,22 +409,22 @@ def build_7day_trend_df(catalog: list, target_date: str) -> pd.DataFrame:
             day_df, _, _ = load_bpr_file_by_id(item["id"], item["name"], item["modifiedTime"])
             if day_df.empty:
                 continue
-            ldc_sub = day_df[day_df["_exec_loc"] == "LDC"]
-            depo_sub = day_df[day_df["_exec_loc"] == "Depo"]
 
-            n_ldc = float(ldc_sub["Norm"].sum())
-            n_depo = float(depo_sub["Norm"].sum())
-            s_ldc = float(ldc_sub["Stock"].sum())
-            s_depo = float(depo_sub["Stock"].sum())
+            sub = day_df
+            if market_filter != "Semua Market":
+                sub = sub[sub["_market"] == market_filter]
+
+            if loc_filter == "LDC":
+                sub = sub[sub["_exec_loc"] == "LDC"]
+            elif loc_filter == "Depo":
+                sub = sub[sub["_exec_loc"] == "Depo"]
+            else:
+                sub = sub[sub["_exec_loc"].isin(["LDC", "Depo"])]
 
             rows.append({
                 "Tanggal": item["bpr_date"],
-                "Norm_LDC": n_ldc,
-                "Norm_Depo": n_depo,
-                "Norm_Total": n_ldc + n_depo,
-                "Stock_LDC": s_ldc,
-                "Stock_Depo": s_depo,
-                "Stock_Total": s_ldc + s_depo,
+                "Norm": float(sub["Norm"].sum()),
+                "Stock": float(sub["Stock"].sum()),
             })
         except Exception:
             continue
@@ -424,7 +433,7 @@ def build_7day_trend_df(catalog: list, target_date: str) -> pd.DataFrame:
 
 
 # ==============================================================================
-# 3. ATURAN BISNIS INTI (REPLIKA EXACT DARI INDEX.HTML)
+# 3. ATURAN BISNIS INTI (REPLIKA EXACT DARI INDEX.HTML + KLASIFIKASI MARKET)
 # ==============================================================================
 def apply_business_rules(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
@@ -448,6 +457,13 @@ def apply_business_rules(df: pd.DataFrame) -> pd.DataFrame:
         (lt_upper == "MT") & (site_series.str.contains("JABAR|SEMARANG", regex=True, na=False))
     )
     df["_exec_loc"] = np.select([cond_ldc, cond_depo], ["LDC", "Depo"], default=None)
+
+    # Klasifikasi Market: jika kolom Wilayah mengandung "90" -> "SPM", selain itu -> "UMUM"
+    df["_market"] = np.where(
+        df["Wilayah"].str.contains("90", case=False, regex=False, na=False),
+        "SPM",
+        "UMUM",
+    )
 
     safe_norm = df["Norm"].where(df["Norm"] > 0, np.nan)
     ratio_series = ((df["Stock"] / safe_norm) * 100.0).replace([np.inf, -np.inf], np.nan)
@@ -649,6 +665,10 @@ if "inter_df" not in st.session_state:
     st.session_state.inter_df = None
 if "selected_bpr_date" not in st.session_state:
     st.session_state.selected_bpr_date = None
+if "selected_loc_filter" not in st.session_state:
+    st.session_state.selected_loc_filter = "Semua (LDC + Depo)"
+if "selected_market_filter" not in st.session_state:
+    st.session_state.selected_market_filter = "Semua Market"
 if "upload_feedback" not in st.session_state:
     st.session_state.upload_feedback = None
 
@@ -662,7 +682,7 @@ except Exception as e:
 
 available_dates = [item["bpr_date"] for item in drive_catalog]
 
-# Default tanggal analisis = tanggal terakhir file parquet (index 0 karena sudah urut DESC)
+# Default tanggal analisis = tanggal terakhir berdasarkan NAMA FILE PARQUET (index 0)
 if available_dates:
     if st.session_state.selected_bpr_date not in available_dates:
         st.session_state.selected_bpr_date = available_dates[0]
@@ -670,34 +690,11 @@ else:
     st.session_state.selected_bpr_date = None
 
 # ==============================================================================
-# 6. SIDEBAR NAVIGASI & MENU TANGGAL ANALISIS
+# 6. SIDEBAR NAVIGASI
 # ==============================================================================
 with st.sidebar:
     st.markdown("### 📦 OT REPLENISHMENT - UPA")
     st.caption("BPR Inventory Intelligence")
-    st.divider()
-
-    st.markdown("**📅 Tanggal Analisis**")
-    if available_dates:
-        curr_idx = available_dates.index(st.session_state.selected_bpr_date)
-        chosen_date = st.selectbox(
-            "Pilih Tanggal BPR",
-            options=available_dates,
-            index=curr_idx,
-            label_visibility="collapsed",
-        )
-        if chosen_date != st.session_state.selected_bpr_date:
-            st.session_state.selected_bpr_date = chosen_date
-            st.session_state.inter_df = None
-            st.rerun()
-    else:
-        st.selectbox(
-            "Pilih Tanggal BPR",
-            options=["Belum ada data"],
-            disabled=True,
-            label_visibility="collapsed",
-        )
-
     st.divider()
 
     selected_menu = st.radio(
@@ -726,6 +723,8 @@ with col_reset:
         st.session_state.active_view = "Executive Summary"
         st.session_state.chart_color = None
         st.session_state.chart_loc = None
+        st.session_state.selected_loc_filter = "Semua (LDC + Depo)"
+        st.session_state.selected_market_filter = "Semua Market"
         if available_dates:
             st.session_state.selected_bpr_date = available_dates[0]
         st.rerun()
@@ -765,7 +764,8 @@ with st.container(border=True):
                         list_bpr_parquet_catalog.clear()
                         load_bpr_file_by_id.clear()
 
-                        st.session_state.selected_bpr_date = bpr_date_str
+                        # Reset pilihan tanggal ke None agar otomatis memilih tanggal terbaru dari nama file Parquet
+                        st.session_state.selected_bpr_date = None
                         st.session_state.inter_df = None
                         st.session_state.upload_feedback = (
                             "success",
@@ -778,7 +778,6 @@ with st.container(border=True):
                             f"Gagal upload & convert file Excel: {conv_err}",
                         )
 
-    # Tampilkan notifikasi hasil klik tombol Upload & Convert jika ada
     if st.session_state.upload_feedback is not None:
         fb_type, fb_msg = st.session_state.upload_feedback
         if fb_type == "success":
@@ -788,14 +787,61 @@ with st.container(border=True):
         else:
             st.error(fb_msg)
 
-    # Muat data aktif sesuai Tanggal Analisis yang dipilih di sidebar
+    # ==========================================================================
+    # FILTER BAR UTAMA: TANGGAL ANALISIS, LOKASI (LDC / DEPO) & MARKET (SPM / UMUM)
+    # ==========================================================================
+    f_date_col, f_loc_col, f_mkt_col = st.columns(3)
+
+    with f_date_col:
+        if available_dates:
+            curr_date_idx = available_dates.index(st.session_state.selected_bpr_date)
+            chosen_date = st.selectbox(
+                "📅 Tanggal Analisis (Terbaru: Nama File Parquet)",
+                options=available_dates,
+                index=curr_date_idx,
+            )
+            if chosen_date != st.session_state.selected_bpr_date:
+                st.session_state.selected_bpr_date = chosen_date
+                st.session_state.inter_df = None
+                st.rerun()
+        else:
+            st.selectbox(
+                "📅 Tanggal Analisis",
+                options=["Belum ada file Parquet"],
+                disabled=True,
+            )
+
+    with f_loc_col:
+        loc_options = ["Semua (LDC + Depo)", "LDC", "Depo"]
+        chosen_loc = st.selectbox(
+            "🏢 Lokasi (LDC / Depo)",
+            options=loc_options,
+            index=loc_options.index(st.session_state.selected_loc_filter),
+        )
+        if chosen_loc != st.session_state.selected_loc_filter:
+            st.session_state.selected_loc_filter = chosen_loc
+            st.rerun()
+
+    with f_mkt_col:
+        mkt_options = ["Semua Market", "SPM", "UMUM"]
+        chosen_mkt = st.selectbox(
+            "🛒 Market (Wilayah '90' = SPM | Lainnya = UMUM)",
+            options=mkt_options,
+            index=mkt_options.index(st.session_state.selected_market_filter),
+        )
+        if chosen_mkt != st.session_state.selected_market_filter:
+            st.session_state.selected_market_filter = chosen_mkt
+            st.session_state.inter_df = None
+            st.rerun()
+
+    # Muat data aktif sesuai Tanggal Analisis yang dipilih
     if drive_error_msg is not None:
-        df = create_empty_bpr_df()
+        raw_loaded_df = create_empty_bpr_df()
         st.warning(
             f"Koneksi Google Drive belum memuat file ({drive_error_msg}). Tampilan dalam mode kosong (*blank*)."
         )
     elif not drive_catalog or st.session_state.selected_bpr_date is None:
-        df = create_empty_bpr_df()
+        raw_loaded_df = create_empty_bpr_df()
         st.info(
             "Belum ada file Parquet BPR di Google Drive Source Folder. Tampilan saat ini dalam mode kosong (*blank*) — silakan pilih file Excel BPR lalu klik **Upload dan Convert File Excel**."
         )
@@ -805,77 +851,61 @@ with st.container(border=True):
             drive_catalog[0],
         )
         try:
-            df, sheet_name, mod_time = load_bpr_file_by_id(
+            raw_loaded_df, sheet_name, mod_time = load_bpr_file_by_id(
                 active_meta["id"], active_meta["name"], active_meta["modifiedTime"]
             )
             st.info(
-                f"Menampilkan Tanggal Analisis **`{active_meta['bpr_date']}`** • Sumber: **`{active_meta['name']}`** ({len(df):,} baris, Sheet: `{sheet_name}`) • Last modified: `{mod_time}`."
+                f"Menampilkan Tanggal Analisis **`{active_meta['bpr_date']}`** • Sumber: **`{active_meta['name']}`** ({len(raw_loaded_df):,} baris, Sheet: `{sheet_name}`) • Filter Lokasi: **`{st.session_state.selected_loc_filter}`** • Filter Market: **`{st.session_state.selected_market_filter}`**."
             )
         except Exception as load_err:
-            df = create_empty_bpr_df()
+            raw_loaded_df = create_empty_bpr_df()
             st.error(f"Gagal memuat file `{active_meta['name']}`: {load_err}")
+
+# Terapkan filter global Market ke dataset aktif
+df = raw_loaded_df.copy()
+if not df.empty and st.session_state.selected_market_filter != "Semua Market":
+    df = df[df["_market"] == st.session_state.selected_market_filter].copy()
 
 valid_df = df[~df["_excluded"]].copy() if not df.empty else create_empty_bpr_df()
 
 # ==============================================================================
 # 8. VIEW 1: EXECUTIVE SUMMARY (KPI + TREND 7 HARI + HORIZONTAL BAR + TOP 10)
 # ==============================================================================
-def render_trend_charts(trend_df: pd.DataFrame):
+def render_trend_charts(trend_df: pd.DataFrame, loc_label: str, mkt_label: str):
     tr1, tr2 = st.columns(2)
+    scope_desc = f"Lokasi: **{loc_label}** • Market: **{mkt_label}**"
 
     with tr1:
         with st.container(border=True):
             st.markdown("**Trend Norm 7 Hari (KRT)**")
-            st.caption("Pergerakan total Norm 7 hari terakhir hingga Tanggal Analisis (Total LDC + Depo, LDC, dan Depo).")
+            st.caption(f"Pergerakan total Norm 7 hari terakhir hingga Tanggal Analisis ({scope_desc}).")
             if trend_df.empty:
                 st.info("Belum ada data historis untuk menampilkan tren Norm 7 hari.")
             else:
-                max_n = float(trend_df["Norm_Total"].max()) if len(trend_df) > 0 else 0.0
+                max_n = float(trend_df["Norm"].max()) if len(trend_df) > 0 else 0.0
                 fig_norm = go.Figure()
                 fig_norm.add_trace(
                     go.Scatter(
                         x=trend_df["Tanggal"],
-                        y=trend_df["Norm_Total"],
+                        y=trend_df["Norm"],
                         mode="lines+markers+text",
-                        name="Total (LDC+Depo)",
-                        text=[f"{v:,.0f}" for v in trend_df["Norm_Total"]],
+                        name="Norm (KRT)",
+                        text=[f"{v:,.0f}" for v in trend_df["Norm"]],
                         textposition="top center",
                         line=dict(color="#FCCD64", width=3),
-                        marker=dict(size=8, color="#FCCD64"),
+                        marker=dict(size=9, color="#FCCD64"),
                         hovertemplate="Tanggal: %{x}<br>Total Norm: %{y:,.0f} KRT<extra></extra>",
                     )
                 )
-                fig_norm.add_trace(
-                    go.Scatter(
-                        x=trend_df["Tanggal"],
-                        y=trend_df["Norm_LDC"],
-                        mode="lines+markers",
-                        name="LDC",
-                        line=dict(color="#38BDF8", width=2, dash="dot"),
-                        marker=dict(size=6, color="#38BDF8"),
-                        hovertemplate="Tanggal: %{x}<br>Norm LDC: %{y:,.0f} KRT<extra></extra>",
-                    )
-                )
-                fig_norm.add_trace(
-                    go.Scatter(
-                        x=trend_df["Tanggal"],
-                        y=trend_df["Norm_Depo"],
-                        mode="lines+markers",
-                        name="Depo",
-                        line=dict(color="#34D399", width=2, dash="dash"),
-                        marker=dict(size=6, color="#34D399"),
-                        hovertemplate="Tanggal: %{x}<br>Norm Depo: %{y:,.0f} KRT<extra></extra>",
-                    )
-                )
                 fig_norm.update_layout(
+                    showlegend=False,
                     height=270,
-                    margin=dict(t=20, b=10, l=10, r=10),
+                    margin=dict(t=30, b=10, l=10, r=15),
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="rgba(0,0,0,0)",
-                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                     xaxis=dict(type="category", showgrid=False),
                     yaxis=dict(
-                        range=[0, max_n * 1.25 if max_n > 0 else 10],
+                        range=[0, max_n * 1.28 if max_n > 0 else 10],
                         gridcolor="rgba(128,128,128,0.2)",
                         separatethousands=True,
                     ),
@@ -885,56 +915,34 @@ def render_trend_charts(trend_df: pd.DataFrame):
     with tr2:
         with st.container(border=True):
             st.markdown("**Trend Stock 7 Hari (KRT)**")
-            st.caption("Pergerakan total Stock 7 hari terakhir hingga Tanggal Analisis (Total LDC + Depo, LDC, dan Depo).")
+            st.caption(f"Pergerakan total Stock 7 hari terakhir hingga Tanggal Analisis ({scope_desc}).")
             if trend_df.empty:
                 st.info("Belum ada data historis untuk menampilkan tren Stock 7 hari.")
             else:
-                max_s = float(trend_df["Stock_Total"].max()) if len(trend_df) > 0 else 0.0
+                max_s = float(trend_df["Stock"].max()) if len(trend_df) > 0 else 0.0
                 fig_stock = go.Figure()
                 fig_stock.add_trace(
                     go.Scatter(
                         x=trend_df["Tanggal"],
-                        y=trend_df["Stock_Total"],
+                        y=trend_df["Stock"],
                         mode="lines+markers+text",
-                        name="Total (LDC+Depo)",
-                        text=[f"{v:,.0f}" for v in trend_df["Stock_Total"]],
+                        name="Stock (KRT)",
+                        text=[f"{v:,.0f}" for v in trend_df["Stock"]],
                         textposition="top center",
                         line=dict(color="#6FDBE3", width=3),
-                        marker=dict(size=8, color="#6FDBE3"),
+                        marker=dict(size=9, color="#6FDBE3"),
                         hovertemplate="Tanggal: %{x}<br>Total Stock: %{y:,.0f} KRT<extra></extra>",
                     )
                 )
-                fig_stock.add_trace(
-                    go.Scatter(
-                        x=trend_df["Tanggal"],
-                        y=trend_df["Stock_LDC"],
-                        mode="lines+markers",
-                        name="LDC",
-                        line=dict(color="#38BDF8", width=2, dash="dot"),
-                        marker=dict(size=6, color="#38BDF8"),
-                        hovertemplate="Tanggal: %{x}<br>Stock LDC: %{y:,.0f} KRT<extra></extra>",
-                    )
-                )
-                fig_stock.add_trace(
-                    go.Scatter(
-                        x=trend_df["Tanggal"],
-                        y=trend_df["Stock_Depo"],
-                        mode="lines+markers",
-                        name="Depo",
-                        line=dict(color="#34D399", width=2, dash="dash"),
-                        marker=dict(size=6, color="#34D399"),
-                        hovertemplate="Tanggal: %{x}<br>Stock Depo: %{y:,.0f} KRT<extra></extra>",
-                    )
-                )
                 fig_stock.update_layout(
+                    showlegend=False,
                     height=270,
-                    margin=dict(t=20, b=10, l=10, r=10),
+                    margin=dict(t=30, b=10, l=10, r=15),
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="rgba(0,0,0,0)",
-                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                     xaxis=dict(type="category", showgrid=False),
                     yaxis=dict(
-                        range=[0, max_s * 1.25 if max_s > 0 else 10],
+                        range=[0, max_s * 1.28 if max_s > 0 else 10],
                         gridcolor="rgba(128,128,128,0.2)",
                         separatethousands=True,
                     ),
@@ -943,7 +951,7 @@ def render_trend_charts(trend_df: pd.DataFrame):
 
 
 def render_bpr_bar_section(sub_df: pd.DataFrame, loc_name: str, chart_key: str):
-    """Horizontal Bar Chart pengganti Pie Chart dengan format label %|jml titik."""
+    """Horizontal Bar Chart dengan format label %|jml titik."""
     active_sub = sub_df[~sub_df["_excluded"]] if not sub_df.empty else sub_df
     counts = [int((active_sub["_color"] == c).sum()) if not active_sub.empty else 0 for c in ORDER]
     total = sum(counts)
@@ -996,7 +1004,6 @@ def render_bpr_bar_section(sub_df: pd.DataFrame, loc_name: str, chart_key: str):
         on_select="rerun",
         selection_mode="points",
     )
-    # Tangkap klik batang bar untuk drill-down ke halaman kategori
     if total > 0 and event and getattr(event, "selection", None) and event.selection.get("points"):
         pt = event.selection["points"][0]
         idx = pt.get("point_number")
@@ -1059,10 +1066,20 @@ def render_top10_table(sub_df: pd.DataFrame, cats: list, mode: str):
 
 
 if st.session_state.active_view == "Executive Summary":
-    ldc_df = df[df["_exec_loc"] == "LDC"] if not df.empty else create_empty_bpr_df()
-    depo_df = df[df["_exec_loc"] == "Depo"] if not df.empty else create_empty_bpr_df()
+    loc_filter = st.session_state.selected_loc_filter
+    mkt_filter = st.session_state.selected_market_filter
 
-    uniq_sku = int(df["SKU_ID"].nunique()) if not df.empty else 0
+    ldc_df = df[df["_exec_loc"] == "LDC"] if (not df.empty and loc_filter in ["Semua (LDC + Depo)", "LDC"]) else create_empty_bpr_df()
+    depo_df = df[df["_exec_loc"] == "Depo"] if (not df.empty and loc_filter in ["Semua (LDC + Depo)", "Depo"]) else create_empty_bpr_df()
+
+    if loc_filter == "LDC":
+        sku_scope_df = ldc_df
+    elif loc_filter == "Depo":
+        sku_scope_df = depo_df
+    else:
+        sku_scope_df = df
+
+    uniq_sku = int(sku_scope_df["SKU_ID"].nunique()) if not sku_scope_df.empty else 0
     norm_l = float(ldc_df["Norm"].sum()) if not ldc_df.empty else 0.0
     stock_l = float(ldc_df["Stock"].sum()) if not ldc_df.empty else 0.0
     norm_d = float(depo_df["Norm"].sum()) if not depo_df.empty else 0.0
@@ -1074,7 +1091,7 @@ if st.session_state.active_view == "Executive Summary":
         with st.container(border=True):
             st.caption("Jumlah Unique SKU")
             st.subheader(f"{uniq_sku:,}")
-            st.caption("SKU berbeda pada seluruh data")
+            st.caption(f"SKU berbeda ({loc_filter} • {mkt_filter})")
     with k2:
         with st.container(border=True):
             st.caption("LDC (Satuan KRT)")
@@ -1094,51 +1111,87 @@ if st.session_state.active_view == "Executive Summary":
             c_a.metric("Total Norm", f"{(norm_l + norm_d):,.0f}")
             c_b.metric("Total Stock", f"{(stock_l + stock_d):,.0f}")
 
-    # 2 Trend Charts 7 Hari (Norm & Stock) di atas BPR Color Bar Chart
+    # 2 Trend Charts 7 Hari (1 Garis per Chart sesuai Filter Lokasi & Market)
     trend_7d_df = (
-        build_7day_trend_df(drive_catalog, st.session_state.selected_bpr_date)
+        build_7day_trend_df(drive_catalog, st.session_state.selected_bpr_date, loc_filter, mkt_filter)
         if drive_catalog and st.session_state.selected_bpr_date
         else pd.DataFrame()
     )
-    render_trend_charts(trend_7d_df)
+    render_trend_charts(trend_7d_df, loc_filter, mkt_filter)
 
-    # 2 Horizontal Bar Charts (LDC & Depo) dengan format label %|jml titik
-    ch1, ch2 = st.columns(2)
-    with ch1:
+    # Bar Charts & Top 10 Tables mengikuti Filter Lokasi (Semua / LDC / Depo)
+    if loc_filter == "Semua (LDC + Depo)":
+        ch1, ch2 = st.columns(2)
+        with ch1:
+            with st.container(border=True):
+                st.markdown("**BPR Color at LDC**")
+                st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC, LDC-LP, LDC-PPI, serta MT IA Jakarta & IA Surabaya. Klik batang untuk membuka detail.")
+                render_bpr_bar_section(ldc_df, "LDC", "bar_ldc")
+        with ch2:
+            with st.container(border=True):
+                st.markdown("**BPR Color at Depo**")
+                st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk Depo serta MT IA Jabar & IA Semarang. Klik batang untuk membuka detail.")
+                render_bpr_bar_section(depo_df, "Depo", "bar_depo")
+
+        t1, t2 = st.columns(2)
+        with t1:
+            with st.container(border=True):
+                st.markdown("**Top 10 Shortage Stock at LDC**")
+                st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                render_top10_table(ldc_df, ["Black", "Green"], "shortage")
+        with t2:
+            with st.container(border=True):
+                st.markdown("**Top 10 Shortage Stock at Depo**")
+                st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                render_top10_table(depo_df, ["Black", "Green"], "shortage")
+
+        t3, t4 = st.columns(2)
+        with t3:
+            with st.container(border=True):
+                st.markdown("**Top 10 Excess Stock at LDC**")
+                st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
+                render_top10_table(ldc_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
+        with t4:
+            with st.container(border=True):
+                st.markdown("**Top 10 Excess Stock at Depo**")
+                st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
+                render_top10_table(depo_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
+
+    elif loc_filter == "LDC":
         with st.container(border=True):
             st.markdown("**BPR Color at LDC**")
             st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC, LDC-LP, LDC-PPI, serta MT IA Jakarta & IA Surabaya. Klik batang untuk membuka detail.")
-            render_bpr_bar_section(ldc_df, "LDC", "bar_ldc")
-    with ch2:
+            render_bpr_bar_section(ldc_df, "LDC", "bar_ldc_only")
+
+        t1, t2 = st.columns(2)
+        with t1:
+            with st.container(border=True):
+                st.markdown("**Top 10 Shortage Stock at LDC**")
+                st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                render_top10_table(ldc_df, ["Black", "Green"], "shortage")
+        with t2:
+            with st.container(border=True):
+                st.markdown("**Top 10 Excess Stock at LDC**")
+                st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
+                render_top10_table(ldc_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
+
+    else:
         with st.container(border=True):
             st.markdown("**BPR Color at Depo**")
             st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk Depo serta MT IA Jabar & IA Semarang. Klik batang untuk membuka detail.")
-            render_bpr_bar_section(depo_df, "Depo", "bar_depo")
+            render_bpr_bar_section(depo_df, "Depo", "bar_depo_only")
 
-    # 4 Tabel Top 10
-    t1, t2 = st.columns(2)
-    with t1:
-        with st.container(border=True):
-            st.markdown("**Top 10 Shortage Stock at LDC**")
-            st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
-            render_top10_table(ldc_df, ["Black", "Green"], "shortage")
-    with t2:
-        with st.container(border=True):
-            st.markdown("**Top 10 Shortage Stock at Depo**")
-            st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
-            render_top10_table(depo_df, ["Black", "Green"], "shortage")
-
-    t3, t4 = st.columns(2)
-    with t3:
-        with st.container(border=True):
-            st.markdown("**Top 10 Excess Stock at LDC**")
-            st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
-            render_top10_table(ldc_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
-    with t4:
-        with st.container(border=True):
-            st.markdown("**Top 10 Excess Stock at Depo**")
-            st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
-            render_top10_table(depo_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
+        t1, t2 = st.columns(2)
+        with t1:
+            with st.container(border=True):
+                st.markdown("**Top 10 Shortage Stock at Depo**")
+                st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                render_top10_table(depo_df, ["Black", "Green"], "shortage")
+        with t2:
+            with st.container(border=True):
+                st.markdown("**Top 10 Excess Stock at Depo**")
+                st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
+                render_top10_table(depo_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
 
 # ==============================================================================
 # 9. VIEW 2-6: CATEGORY VIEWS (SHORTAGE, ON STOCK, EXCESS, UNDEFINED, DISCONTINUING)
@@ -1157,6 +1210,7 @@ elif st.session_state.active_view in [
     target_colors = conf_map[view_name]
     active_color = st.session_state.chart_color
     active_loc = st.session_state.chart_loc
+    global_loc = st.session_state.selected_loc_filter
 
     cat_df = valid_df.copy()
     if not cat_df.empty:
@@ -1167,6 +1221,8 @@ elif st.session_state.active_view in [
 
         if active_loc:
             cat_df = cat_df[cat_df["_exec_loc"] == active_loc]
+        elif global_loc in ["LDC", "Depo"]:
+            cat_df = cat_df[cat_df["_exec_loc"] == global_loc]
 
         cat_df["_group_clean"] = cat_df["Group Item"].replace("", "(Blank)")
         groups = sorted(cat_df["_group_clean"].unique().tolist(), key=lambda s: s.lower())
@@ -1197,8 +1253,11 @@ elif st.session_state.active_view in [
         f"Detail warna {LABEL.get(active_color, active_color)}" if active_color else ", ".join(target_colors)
     )
     info_str = f"**{len(cat_df):,} baris** • **{len(groups)} Group Item** • {rule_txt}"
-    if active_loc:
-        info_str += f" • **{active_loc}**"
+    effective_loc = active_loc or (global_loc if global_loc in ["LDC", "Depo"] else None)
+    if effective_loc:
+        info_str += f" • **{effective_loc}**"
+    if st.session_state.selected_market_filter != "Semua Market":
+        info_str += f" • Market **{st.session_state.selected_market_filter}**"
     if is_disc:
         uniq_pts = cat_df[cat_df["Destination"] != ""]["Destination"].nunique() if not cat_df.empty else 0
         tot_qty = float(cat_df["Stock"].sum()) if not cat_df.empty else 0.0
