@@ -22,7 +22,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-SCHEMA_VERSION = "v3_loc_group"
+SCHEMA_VERSION = "v4_provinsi_agen"
 
 COLORS = {
     "Black": "#000000",
@@ -182,7 +182,7 @@ def to_number_or_nan(series: pd.Series) -> pd.Series:
 def create_empty_bpr_df() -> pd.DataFrame:
     """Menghasilkan kerangka DataFrame kosong agar UI tetap tampil blank tanpa error."""
     cols = CANONICAL_PARQUET_COLS + [
-        "Norm_raw", "Stock_raw", "Site", "_excluded", "_color", "_loc_group", "_bp_pct"
+        "Norm_raw", "Stock_raw", "Site", "_excluded", "_color", "_loc_group", "_provinsi", "_bp_pct"
     ]
     return pd.DataFrame(columns=cols)
 
@@ -408,11 +408,77 @@ def load_bpr_file_by_id(file_id: str, fname: str, mod_time: str, _schema_v: str 
     return df, sheet_used, mod_time_str
 
 
+def extract_provinsi_from_wilayah(wilayah_val: str) -> str:
+    """Mengekstrak kelompok Provinsi / Region dari nama Wilayah (misal JABAR SELATAN -> JABAR)."""
+    s = str(wilayah_val or "").upper().strip()
+    if not s:
+        return "LAINNYA"
+
+    # Bersihkan kode awalan seperti "90 - ", "01 - ", "R01 - ", "WILAYAH "
+    s_clean = re.sub(r"^(?:90|R?\d{1,3})\s*[-–.:]\s*", "", s).strip()
+    s_clean = re.sub(r"^(?:WILAYAH|WIL|AREA|REGION)\s+", "", s_clean).strip()
+
+    province_patterns = [
+        (r"\b(JABAR|JAWA BARAT)\b", "JABAR"),
+        (r"\b(JATENG|JAWA TENGAH)\b", "JATENG"),
+        (r"\b(JATIM|JAWA TIMUR)\b", "JATIM"),
+        (r"\b(DIY|JOGJA|YOGYAKARTA)\b", "DIY / YOGYAKARTA"),
+        (r"\b(JABODETABEK)\b", "JABODETABEK"),
+        (r"\b(JAKARTA|DKI)\b", "DKI JAKARTA"),
+        (r"\b(BANTEN)\b", "BANTEN"),
+        (r"\b(SUMUT|SUMATERA UTARA)\b", "SUMATERA UTARA"),
+        (r"\b(SUMBAR|SUMATERA BARAT)\b", "SUMATERA BARAT"),
+        (r"\b(SUMSEL|SUMATERA SELATAN)\b", "SUMATERA SELATAN"),
+        (r"\b(SUMBAGUT)\b", "SUMBAGUT"),
+        (r"\b(SUMBAGTENG)\b", "SUMBAGTENG"),
+        (r"\b(SUMBAGSEL)\b", "SUMBAGSEL"),
+        (r"\b(LAMPUNG)\b", "LAMPUNG"),
+        (r"\b(KEPRI|KEPULAUAN RIAU)\b", "KEPULAUAN RIAU"),
+        (r"\b(RIAU)\b", "RIAU"),
+        (r"\b(JAMBI)\b", "JAMBI"),
+        (r"\b(BENGKULU)\b", "BENGKULU"),
+        (r"\b(ACEH|NAD)\b", "ACEH"),
+        (r"\b(BABEL|BANGKA)\b", "BANGKA BELITUNG"),
+        (r"\b(KALBAR|KALIMANTAN BARAT)\b", "KALIMANTAN BARAT"),
+        (r"\b(KALTIM|KALIMANTAN TIMUR)\b", "KALIMANTAN TIMUR"),
+        (r"\b(KALSEL|KALIMANTAN SELATAN)\b", "KALIMANTAN SELATAN"),
+        (r"\b(KALTENG|KALIMANTAN TENGAH)\b", "KALIMANTAN TENGAH"),
+        (r"\b(KALTARA|KALIMANTAN UTARA)\b", "KALIMANTAN UTARA"),
+        (r"\b(SULSEL|SULAWESI SELATAN)\b", "SULAWESI SELATAN"),
+        (r"\b(SULUT|SULAWESI UTARA)\b", "SULAWESI UTARA"),
+        (r"\b(SULTENG|SULAWESI TENGAH)\b", "SULAWESI TENGAH"),
+        (r"\b(SULTRA|SULAWESI TENGGARA)\b", "SULAWESI TENGGARA"),
+        (r"\b(SULBAR|SULAWESI BARAT)\b", "SULAWESI BARAT"),
+        (r"\b(GORONTALO)\b", "GORONTALO"),
+        (r"\b(BALI)\b", "BALI"),
+        (r"\b(NTB|NUSA TENGGARA BARAT|LOMBOK)\b", "NTB"),
+        (r"\b(NTT|NUSA TENGGARA TIMUR|KUPANG)\b", "NTT"),
+        (r"\b(MALUT|MALUKU UTARA)\b", "MALUKU UTARA"),
+        (r"\b(MALUKU|AMBON)\b", "MALUKU"),
+        (r"\b(PAPUA BARAT)\b", "PAPUA BARAT"),
+        (r"\b(PAPUA)\b", "PAPUA"),
+    ]
+    for pat, label in province_patterns:
+        if re.search(pat, s_clean):
+            return label
+
+    # Fallback: buang sufiks arah mata angin / angka sub-area (misal "XXX UTARA" -> "XXX")
+    base = re.sub(
+        r"\b(UTARA|SELATAN|BARAT|TIMUR|TENGAH|PUSAT|1|2|3|4|5|I|II|III|IV)\b",
+        "",
+        s_clean,
+    )
+    base = re.sub(r"[-–./]+", " ", base)
+    base = re.sub(r"\s+", " ", base).strip()
+    return base if base else s_clean
+
+
 def ensure_bpr_schema(df_in: pd.DataFrame) -> pd.DataFrame:
     """Pengaman otomatis jika DataFrame dari cache belum memiliki kolom aturan bisnis terbaru."""
     if df_in.empty:
         return create_empty_bpr_df()
-    if "_loc_group" not in df_in.columns or "_color" not in df_in.columns or "_excluded" not in df_in.columns:
+    needed = {"_loc_group", "_color", "_excluded", "_provinsi"}
+    if not needed.issubset(set(df_in.columns)):
         return apply_business_rules(df_in.copy())
     return df_in
 
@@ -469,7 +535,7 @@ def build_7day_trend_df(
 
 
 # ==============================================================================
-# 3. ATURAN BISNIS INTI & PEMBAGIAN 8 KATEGORI LOKASI
+# 3. ATURAN BISNIS INTI, PEMBAGIAN 8 KATEGORI LOKASI & ENGINE INTERSWITCH 2-TIER
 # ==============================================================================
 def apply_business_rules(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
@@ -508,6 +574,8 @@ def apply_business_rules(df: pd.DataFrame) -> pd.DataFrame:
         default="LAINNYA",
     )
 
+    df["_provinsi"] = df["Wilayah"].map(extract_provinsi_from_wilayah)
+
     safe_norm = df["Norm"].where(df["Norm"] > 0, np.nan)
     ratio_series = ((df["Stock"] / safe_norm) * 100.0).replace([np.inf, -np.inf], np.nan)
     df["_bp_pct"] = np.where(
@@ -538,6 +606,137 @@ def bp_color_calc(stock: float, norm: float) -> str:
     if p <= 200:
         return "Brown"
     return "DarkGrey"
+
+
+def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
+    """
+    Simulasi Interswitch Depo-to-Depo:
+    - Prioritas 1: Wilayah yang Sama
+    - Prioritas 2: Beda Wilayah (1 Provinsi yang sama, misal JABAR SELATAN <-> JABAR UTARA)
+    - Donor: Stock > 133% Norm (mempertahankan minimal 133% Norm)
+    - Receiver: Black -> Green (mengisi maksimal 100% Norm setelah memperhitungkan GIT Transfer)
+    """
+    df_all = ensure_bpr_schema(df_all)
+    if df_all.empty:
+        return pd.DataFrame()
+
+    depo = df_all[
+        (df_all["Location_Type"].str.upper() == "DEPO")
+        & (~df_all["_excluded"])
+        & (~df_all["SKU_Desc"].str.contains(r"\[PO\]", case=False, regex=True, na=False))
+        & (df_all["Unit"].str.upper() == "KRT")
+    ].copy()
+
+    if depo.empty:
+        return pd.DataFrame()
+
+    depo["_is_spm"] = depo["_loc_group"] == "DEPO SPM"
+    priority_color = {"Black": 0, "Green": 1}
+    recs = []
+
+    for (sku_id, provinsi, is_spm), grp in depo.groupby(
+        ["SKU_ID", "_provinsi", "_is_spm"], sort=False
+    ):
+        records = grp.to_dict("records")
+
+        donors = [
+            {
+                "rec": r,
+                "rem_avail": r["Stock"] - r["Norm"] * 1.33,
+                "curr_stock": r["Stock"],
+            }
+            for r in records
+            if r["Norm"] > 0 and r["Stock"] > r["Norm"] * 1.33
+        ]
+        donors.sort(key=lambda x: x["rem_avail"], reverse=True)
+
+        receivers = [
+            {
+                "rec": r,
+                "rem_need": max(0.0, r["Norm"] - r["Stock"] - r["GIT Transfer"]),
+                "curr_stock": r["Stock"],
+                "prio": priority_color[r["_color"]],
+            }
+            for r in records
+            if r["Norm"] > 0 and r["_color"] in priority_color
+        ]
+        receivers = [rv for rv in receivers if rv["rem_need"] > 0]
+        receivers.sort(key=lambda x: (x["prio"], -x["rem_need"]))
+
+        if not donors or not receivers:
+            continue
+
+        # Pass 1: Utamakan dari Wilayah yang Sama
+        # Pass 2: Beda Wilayah tetapi masih 1 Provinsi yang sama
+        for tier_idx, tier_label in [
+            (1, "Wilayah yang Sama"),
+            (2, "Beda Wilayah (1 Provinsi)"),
+        ]:
+            for d_obj in donors:
+                if d_obj["rem_avail"] <= 0:
+                    continue
+                d = d_obj["rec"]
+                for t_obj in receivers:
+                    if d_obj["rem_avail"] <= 0:
+                        break
+                    if t_obj["rem_need"] <= 0:
+                        continue
+                    t = t_obj["rec"]
+                    if d["Destination"] == t["Destination"]:
+                        continue
+
+                    same_wil = d["Wilayah"] == t["Wilayah"]
+                    if tier_idx == 1 and not same_wil:
+                        continue
+                    if tier_idx == 2 and same_wil:
+                        continue
+
+                    qty = min(d_obj["rem_avail"], t_obj["rem_need"])
+                    if qty <= 0:
+                        continue
+
+                    sender_before = d_obj["curr_stock"]
+                    sender_after = sender_before - qty
+                    receiver_before = t_obj["curr_stock"]
+                    receiver_after = receiver_before + qty
+
+                    recs.append({
+                        "_tier_order": tier_idx,
+                        "Tipe Wilayah": tier_label,
+                        "Provinsi": provinsi,
+                        "SKU": d["SKU_ID"],
+                        "SKU Name": d["SKU_Desc"],
+                        "Wilayah Pengirim": d["Wilayah"],
+                        "Depo Pengirim": d["Destination"],
+                        "Norm Pengirim": d["Norm"],
+                        "Stock Pengirim": sender_before,
+                        "GIT Transfer Pengirim": d["GIT Transfer"],
+                        "senderBefore": bp_color_calc(sender_before, d["Norm"]),
+                        "senderAfter": bp_color_calc(sender_after, d["Norm"]),
+                        "Wilayah Tujuan": t["Wilayah"],
+                        "Depo Tujuan": t["Destination"],
+                        "receiverBefore": bp_color_calc(receiver_before, t["Norm"]),
+                        "receiverAfter": bp_color_calc(receiver_after, t["Norm"]),
+                        "Suggest Interswitch": qty,
+                        "Norm Tujuan": t["Norm"],
+                        "Stock Tujuan": receiver_before,
+                        "GIT Transfer Tujuan": t["GIT Transfer"],
+                    })
+
+                    d_obj["rem_avail"] -= qty
+                    d_obj["curr_stock"] = sender_after
+                    t_obj["rem_need"] -= qty
+                    t_obj["curr_stock"] = receiver_after
+
+    if not recs:
+        return pd.DataFrame()
+
+    res_df = pd.DataFrame(recs)
+    res_df = res_df.sort_values(
+        ["_tier_order", "SKU", "Wilayah Tujuan", "Depo Tujuan"],
+        ascending=[True, True, True, True],
+    ).reset_index(drop=True)
+    return res_df
 
 
 # ==============================================================================
@@ -617,9 +816,9 @@ def build_category_excel(df_sub: pd.DataFrame) -> bytes:
 
 
 def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
-    """Replika exportInter() dari Index.html (15 kolom ber-styling)."""
+    """Export Excel Interswitch lengkap dengan kolom Tipe Wilayah (16 kolom ber-styling)."""
     headers = [
-        "SKU", "SKU Name", "Wilayah Pengirim", "Depo Pengirim",
+        "Tipe Wilayah", "SKU", "SKU Name", "Wilayah Pengirim", "Depo Pengirim",
         "Norm Pengirim (KRT)", "Stock Pengirim (KRT)", "GIT Transfer Pengirim (KRT)",
         "Status Pengirim", "Wilayah Tujuan", "Depo Tujuan", "Status Tujuan",
         "Suggest Interswitch (KRT)", "Norm Tujuan (KRT)", "Stock Tujuan (KRT)",
@@ -631,12 +830,12 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
     ws.title = "Interswitch"
 
     ws.append(["OT REPLENISHMENT SYSTEM - UPA"])
-    ws.append(["INTERSWITCH RECOMMENDATION | Simulasi transfer Depo ke Depo • Status menunjukkan warna Physical BP sebelum → sesudah transfer"])
+    ws.append(["INTERSWITCH RECOMMENDATION | Prioritas 1: Wilayah yang Sama • Prioritas 2: Beda Wilayah (1 Provinsi)"])
     ws.append(headers)
 
     for _, r in inter_df.iterrows():
         ws.append([
-            r["SKU"], r["SKU Name"], r["Wilayah Pengirim"], r["Depo Pengirim"],
+            r["Tipe Wilayah"], r["SKU"], r["SKU Name"], r["Wilayah Pengirim"], r["Depo Pengirim"],
             r["Norm Pengirim"], r["Stock Pengirim"], r["GIT Transfer Pengirim"],
             f"{r['senderBefore']} → {r['senderAfter']}",
             r["Wilayah Tujuan"], r["Depo Tujuan"],
@@ -651,7 +850,7 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=last_col)
     ws.auto_filter.ref = f"A3:{openpyxl.utils.get_column_letter(last_col)}{last_row}"
 
-    widths = [14, 38, 20, 34, 17, 17, 21, 24, 20, 34, 24, 23, 17, 17, 21]
+    widths = [24, 14, 38, 20, 34, 17, 17, 21, 24, 20, 34, 24, 23, 17, 17, 21]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
 
@@ -675,17 +874,26 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
 
     for idx_row in range(4, last_row + 1):
         rec = inter_df.iloc[idx_row - 4]
-        for c_num in [5, 6, 7, 12, 13, 14, 15]:
+        for c_num in [6, 7, 8, 13, 14, 15, 16]:
             ws.cell(row=idx_row, column=c_num).number_format = "#,##0"
 
-        for col_idx, status_key in [(8, rec["senderAfter"]), (11, rec["receiverAfter"])]:
+        tipe_cell = ws.cell(row=idx_row, column=1)
+        if rec["Tipe Wilayah"] == "Wilayah yang Sama":
+            tipe_cell.fill = PatternFill("solid", fgColor="DCFCE7")
+            tipe_cell.font = Font(bold=True, color="166534")
+        else:
+            tipe_cell.fill = PatternFill("solid", fgColor="FEF3C7")
+            tipe_cell.font = Font(bold=True, color="92400E")
+        tipe_cell.alignment = Alignment(horizontal="center", vertical="center")
+
+        for col_idx, status_key in [(9, rec["senderAfter"]), (12, rec["receiverAfter"])]:
             bg, fg = bp_excel.get(status_key, ("D9E1F2", "24364D"))
             cell = ws.cell(row=idx_row, column=col_idx)
             cell.fill = PatternFill("solid", fgColor=bg)
             cell.font = Font(bold=True, color=fg)
             cell.alignment = Alignment(horizontal="center", vertical="center")
 
-        qty_cell = ws.cell(row=idx_row, column=12)
+        qty_cell = ws.cell(row=idx_row, column=13)
         qty_cell.fill = PatternFill("solid", fgColor="FFF5DF")
         qty_cell.font = Font(bold=True, color="011834")
 
@@ -696,11 +904,12 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
 
 
 # ==============================================================================
-# 5. MODAL POP-UP TOP 10 (SAAT WARNA DI BPR COLOR DIKLIK)
+# 5. MODAL POP-UP TOP 10 + GENERATE INTERSWITCH (SAAT WARNA DIKLIK)
 # ==============================================================================
 @st.dialog("Top 10 Distribusi Lokasi", width="large")
 def open_bpr_drilldown_popup(
     df_scope: pd.DataFrame,
+    df_full_all: pd.DataFrame,
     active_color: str,
     scope_title: str,
     loc_groups: list,
@@ -716,15 +925,18 @@ def open_bpr_drilldown_popup(
         & (df_scope["_loc_group"].isin(loc_groups))
     ].copy()
 
-    hdr1, hdr2 = st.columns([4, 1.3])
+    hdr1, hdr2, hdr3 = st.columns([3.3, 1.45, 1.1])
     with hdr1:
         st.markdown(f"### Top 10 {loc_upper} — Status `{color_label}` (`{bpr_date}`)")
         st.caption(
-            f"Menampilkan Top 10 {loc_upper} dari persentase terbesar ke terkecil (% | Jumlah Titik). Klik nama {loc_upper} pada grafik untuk detail tabel & Export."
+            f"Menampilkan Top 10 {loc_upper} dari persentase terbesar ke terkecil (% | Jumlah Titik). Klik nama {loc_upper} untuk detail atau klik **Generate Interswitch**."
         )
     with hdr2:
+        if st.button("⚡ Generate Interswitch", type="primary", use_container_width=True, key="btn_popup_inter"):
+            st.session_state.popup_show_inter = True
+    with hdr3:
         if st.session_state.popup_dest is not None:
-            if st.button(f"🔄 Reset {loc_upper}", use_container_width=True):
+            if st.button(f"🔄 Reset {loc_upper}", use_container_width=True, key="btn_popup_reset"):
                 st.session_state.popup_dest = None
                 st.session_state.popup_chart_rev += 1
 
@@ -751,7 +963,7 @@ def open_bpr_drilldown_popup(
 
     max_d = int(dest_counts["Titik"].max()) if not dest_counts.empty else 0
     bar_fill = COLORS.get(active_color, "#38BDF8")
-    bar_heights = max(260, len(dest_counts) * 34 + 50)
+    bar_heights = max(250, len(dest_counts) * 33 + 45)
 
     selected_dest = st.session_state.popup_dest
     if selected_dest:
@@ -819,7 +1031,77 @@ def open_bpr_drilldown_popup(
             st.session_state.popup_dest = chosen_dest
             selected_dest = chosen_dest
 
-    # Detail tabel & Export Excel hanya muncul setelah salah satu dari Top 10 diklik
+    # ==========================================================================
+    # BAGIAN REKOMENDASI INTERSWITCH DI DALAM POP-UP (JIKA TOMBOL DIKLIK)
+    # ==========================================================================
+    if st.session_state.popup_show_inter:
+        st.divider()
+        all_inter = run_interswitch_2tier(df_full_all)
+
+        if all_inter.empty:
+            st.warning("Tidak ditemukan pasangan donor & receiver Depo yang memenuhi kriteria Interswitch pada tanggal ini.")
+        else:
+            target_dests = {selected_dest} if selected_dest else set(dest_counts["Destination"])
+            scope_label = f"`{selected_dest}`" if selected_dest else f"Top 10 {loc_upper}"
+
+            if active_color in ["Black", "Green"]:
+                # Shortage -> rekomendasi Depo ini bisa terima stok dari Depo mana
+                inter_sub = all_inter[all_inter["Depo Tujuan"].isin(target_dests)].copy()
+                role_desc = f"Rekomendasi **Penerimaan Stok** untuk {scope_label} (Status `{color_label}`)"
+            elif active_color in ["LightBrown", "Brown", "DarkGrey"]:
+                # Excess (>133% Norm) -> rekomendasi Depo ini bisa distribusiin ke Depo mana
+                inter_sub = all_inter[all_inter["Depo Pengirim"].isin(target_dests)].copy()
+                role_desc = f"Rekomendasi **Distribusi Stok (>133% Norm)** dari {scope_label} (Status `{color_label}`)"
+            else:
+                inter_sub = all_inter[
+                    all_inter["Depo Tujuan"].isin(target_dests)
+                    | all_inter["Depo Pengirim"].isin(target_dests)
+                ].copy()
+                role_desc = f"Rekomendasi **Interswitch** terkait {scope_label}"
+
+            if inter_sub.empty:
+                st.info(
+                    f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_label} pada warna `{color_label}` (pastikan lokasi merupakan DEPO dan memiliki pasangan donor >133% Norm / receiver Black-Green di wilayah atau provinsi yang sama)."
+                )
+            else:
+                cnt_same = int((inter_sub["Tipe Wilayah"] == "Wilayah yang Sama").sum())
+                cnt_prov = int((inter_sub["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
+
+                ih1, ih2 = st.columns([3.5, 1.3])
+                with ih1:
+                    st.markdown(f"⚡ {role_desc}")
+                    st.caption(
+                        f"**{len(inter_sub):,} rekomendasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)"
+                    )
+                with ih2:
+                    st.download_button(
+                        "📥 Export Interswitch",
+                        data=build_interswitch_excel(inter_sub),
+                        file_name=f"OT_Interswitch_{loc_upper}_{color_label}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True,
+                        key=f"dl_popup_inter_{loc_upper}_{active_color}_{selected_dest or 'top10'}",
+                    )
+
+                disp_pop_inter = pd.DataFrame({
+                    "Tipe Wilayah": inter_sub["Tipe Wilayah"],
+                    "SKU": inter_sub["SKU"],
+                    "SKU Name": inter_sub["SKU Name"],
+                    "Wilayah Pengirim": inter_sub["Wilayah Pengirim"],
+                    "Depo Pengirim": inter_sub["Depo Pengirim"],
+                    "Status Pengirim": inter_sub["senderBefore"] + " → " + inter_sub["senderAfter"],
+                    "Wilayah Tujuan": inter_sub["Wilayah Tujuan"],
+                    "Depo Tujuan": inter_sub["Depo Tujuan"],
+                    "Status Tujuan": inter_sub["receiverBefore"] + " → " + inter_sub["receiverAfter"],
+                    "Suggest (KRT)": inter_sub["Suggest Interswitch"].map(lambda x: f"{x:,.0f}"),
+                    "Norm Tujuan": inter_sub["Norm Tujuan"].map(lambda x: f"{x:,.0f}"),
+                    "Stock Tujuan": inter_sub["Stock Tujuan"].map(lambda x: f"{x:,.0f}"),
+                })
+                st.dataframe(disp_pop_inter, hide_index=True, use_container_width=True, height=300)
+
+    # ==========================================================================
+    # DETAIL TABEL & EXPORT EXCEL (MUNCUL SETELAH SALAH SATU DARI TOP 10 DIKLIK)
+    # ==========================================================================
     if selected_dest:
         st.divider()
         table_df = sub_df[sub_df["Destination"].replace("", "(Blank)") == selected_dest].copy()
@@ -856,7 +1138,7 @@ def open_bpr_drilldown_popup(
             "Destination": table_df["Destination"],
         })
         styled_popup = style_bp_badge(disp_popup, "Physical BP", table_df["_color"])
-        st.dataframe(styled_popup, hide_index=True, use_container_width=True, height=340)
+        st.dataframe(styled_popup, hide_index=True, use_container_width=True, height=320)
 
 
 # ==============================================================================
@@ -888,6 +1170,8 @@ if "popup_loc_groups" not in st.session_state:
     st.session_state.popup_loc_groups = []
 if "popup_dest" not in st.session_state:
     st.session_state.popup_dest = None
+if "popup_show_inter" not in st.session_state:
+    st.session_state.popup_show_inter = False
 if "bar_chart_rev" not in st.session_state:
     st.session_state.bar_chart_rev = 0
 if "popup_chart_rev" not in st.session_state:
@@ -929,6 +1213,7 @@ with st.sidebar:
         st.session_state.active_view = selected_menu
         st.session_state.popup_trigger = False
         st.session_state.popup_dest = None
+        st.session_state.popup_show_inter = False
         st.rerun()
 
 # ==============================================================================
@@ -944,6 +1229,7 @@ with col_reset:
         st.session_state.active_view = "Executive Summary"
         st.session_state.popup_trigger = False
         st.session_state.popup_dest = None
+        st.session_state.popup_show_inter = False
         st.session_state.ms_lokasi = []
         st.session_state.ms_wilayah = []
         st.session_state.ms_depo = []
@@ -1056,7 +1342,6 @@ with st.container(border=True):
                 disabled=True,
             )
 
-    # Susun opsi Lokasi (8 kategori utama + LAINNYA jika ada di data)
     extra_locs = (
         sorted(set(raw_loaded_df["_loc_group"].unique()) - set(LOC_GROUP_OPTIONS))
         if (not raw_loaded_df.empty and "_loc_group" in raw_loaded_df.columns)
@@ -1144,6 +1429,7 @@ if st.session_state.popup_trigger and st.session_state.popup_color and st.sessio
     st.session_state.popup_trigger = False
     open_bpr_drilldown_popup(
         df_scope=df,
+        df_full_all=raw_loaded_df,
         active_color=st.session_state.popup_color,
         scope_title=st.session_state.popup_scope_title,
         loc_groups=st.session_state.popup_loc_groups,
@@ -1292,6 +1578,7 @@ def render_bpr_bar_section(sub_df: pd.DataFrame, scope_title: str, loc_groups: l
             st.session_state.popup_scope_title = scope_title
             st.session_state.popup_loc_groups = loc_groups
             st.session_state.popup_dest = None
+            st.session_state.popup_show_inter = False
             st.session_state.bar_chart_rev += 1
             st.rerun()
 
@@ -1362,12 +1649,14 @@ def render_compact_kpi_card(title: str, norm_val: float, stock_val: float):
 
 if st.session_state.active_view == "Executive Summary":
     ldc_groups = ["LDC", "LDC PPI"]
-    depo_groups = ["DEPO UMUM", "DEPO SPM"]
+    depo_kpi_groups = ["DEPO UMUM", "DEPO SPM"]
+    depo_agen_groups = ["DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
     lda_groups = ["LDC", "LDC PPI", "DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
 
     lda_df = df[df["_loc_group"].isin(lda_groups)] if not df.empty else create_empty_bpr_df()
     ldc_df = df[df["_loc_group"].isin(ldc_groups)] if not df.empty else create_empty_bpr_df()
-    depo_df = df[df["_loc_group"].isin(depo_groups)] if not df.empty else create_empty_bpr_df()
+    depo_kpi_df = df[df["_loc_group"].isin(depo_kpi_groups)] if not df.empty else create_empty_bpr_df()
+    depo_agen_df = df[df["_loc_group"].isin(depo_agen_groups)] if not df.empty else create_empty_bpr_df()
 
     uniq_sku = int(df["SKU_ID"].nunique()) if not df.empty else 0
 
@@ -1377,8 +1666,8 @@ if st.session_state.active_view == "Executive Summary":
     norm_l = float(ldc_df["Norm"].sum()) if not ldc_df.empty else 0.0
     stock_l = float(ldc_df["Stock"].sum()) if not ldc_df.empty else 0.0
 
-    norm_d = float(depo_df["Norm"].sum()) if not depo_df.empty else 0.0
-    stock_d = float(depo_df["Stock"].sum()) if not depo_df.empty else 0.0
+    norm_d = float(depo_kpi_df["Norm"].sum()) if not depo_kpi_df.empty else 0.0
+    stock_d = float(depo_kpi_df["Stock"].sum()) if not depo_kpi_df.empty else 0.0
 
     # 4 Kartu KPI Ringkas (Unique SKU, Total LDC+DEPO+AGEN, LDC, DEPO Umum & SPM)
     k1, k2, k3, k4 = st.columns([0.75, 1.45, 1.4, 1.4])
@@ -1411,20 +1700,20 @@ if st.session_state.active_view == "Executive Summary":
     )
     render_single_trend_chart(trend_7d_df)
 
-    # Horizontal Bar Charts BPR Color (Klik warna -> Pop-up HANYA Top 10)
+    # Horizontal Bar Charts BPR Color (Depo sudah mencakup AGEN UMUM)
     ch1, ch2 = st.columns(2)
     with ch1:
         with st.container(border=True):
             st.markdown("**BPR Color at LDC**")
-            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC & LDC PPI. Klik warna untuk melihat Top 10 LDC.")
+            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC & LDC PPI. Klik warna untuk Top 10 LDC.")
             render_bpr_bar_section(ldc_df, "LDC", ldc_groups, "bar_ldc")
     with ch2:
         with st.container(border=True):
-            st.markdown("**BPR Color at Depo**")
-            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk DEPO Umum & DEPO SPM. Klik warna untuk melihat Top 10 Depo.")
-            render_bpr_bar_section(depo_df, "Depo", depo_groups, "bar_depo")
+            st.markdown("**BPR Color at Depo & Agen**")
+            st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk DEPO Umum, DEPO SPM & AGEN Umum. Klik warna untuk Top 10 Depo & Agen.")
+            render_bpr_bar_section(depo_agen_df, "Depo & Agen", depo_agen_groups, "bar_depo")
 
-    # 4 Tabel Top 10 Shortage & Excess
+    # 4 Tabel Top 10 Shortage & Excess (Depo sudah mencakup AGEN UMUM)
     t1, t2 = st.columns(2)
     with t1:
         with st.container(border=True):
@@ -1433,9 +1722,9 @@ if st.session_state.active_view == "Executive Summary":
             render_top10_table(ldc_df, ["Black", "Green"], "shortage")
     with t2:
         with st.container(border=True):
-            st.markdown("**Top 10 Shortage Stock at Depo**")
+            st.markdown("**Top 10 Shortage Stock at Depo & Agen**")
             st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
-            render_top10_table(depo_df, ["Black", "Green"], "shortage")
+            render_top10_table(depo_agen_df, ["Black", "Green"], "shortage")
 
     t3, t4 = st.columns(2)
     with t3:
@@ -1445,9 +1734,9 @@ if st.session_state.active_view == "Executive Summary":
             render_top10_table(ldc_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
     with t4:
         with st.container(border=True):
-            st.markdown("**Top 10 Excess Stock at Depo**")
+            st.markdown("**Top 10 Excess Stock at Depo & Agen**")
             st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
-            render_top10_table(depo_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
+            render_top10_table(depo_agen_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
 
 # ==============================================================================
 # 10. VIEW 2-6: CATEGORY VIEWS (SHORTAGE, ON STOCK, EXCESS, UNDEFINED, DISCONTINUING)
@@ -1531,81 +1820,32 @@ elif st.session_state.active_view in [
             st.dataframe(styled_cat, hide_index=True, use_container_width=True, height=520)
 
 # ==============================================================================
-# 11. VIEW 7: INTERSWITCH RECOMMENDATION (REPLIKA EXACT RUNINTER DI INDEX.HTML)
+# 11. VIEW 7: INTERSWITCH RECOMMENDATION (2-TIER: WILAYAH SAMA -> 1 PROVINSI)
 # ==============================================================================
 elif st.session_state.active_view == "Interswitch Recommendation":
-    def run_interswitch_exact(df_all: pd.DataFrame) -> pd.DataFrame:
-        if df_all.empty:
-            return pd.DataFrame()
-
-        depo = df_all[
-            (df_all["Location_Type"].str.upper() == "DEPO")
-            & (~df_all["_excluded"])
-            & (~df_all["SKU_Desc"].str.contains(r"\[PO\]", case=False, regex=True, na=False))
-            & (df_all["Unit"].str.upper() == "KRT")
-        ].copy()
-
-        priority = {"Black": 0, "Green": 1}
-        recs = []
-
-        for (sku_id, wilayah), grp in depo.groupby(["SKU_ID", "Wilayah"], sort=False):
-            records = grp.to_dict("records")
-            donors = sorted(
-                [r for r in records if r["Norm"] > 0 and r["Stock"] > r["Norm"] * 1.33],
-                key=lambda x: x["Stock"],
-                reverse=True,
-            )
-            receivers = sorted(
-                [r for r in records if r["Norm"] > 0 and r["_color"] in priority],
-                key=lambda x: priority[x["_color"]],
-            )
-
-            for d in donors:
-                available = d["Stock"] - d["Norm"] * 1.33
-                for t in receivers:
-                    if d["Destination"] == t["Destination"] or available <= 0:
-                        continue
-                    need = max(0.0, t["Norm"] - t["Stock"] - t["GIT Transfer"])
-                    qty = min(available, need)
-                    if qty <= 0:
-                        continue
-
-                    sender_before = d["Stock"]
-                    sender_after = sender_before - qty
-                    receiver_before = t["Stock"]
-                    receiver_after = receiver_before + qty
-
-                    recs.append({
-                        "SKU": d["SKU_ID"],
-                        "SKU Name": d["SKU_Desc"],
-                        "Wilayah Pengirim": d["Wilayah"],
-                        "Depo Pengirim": d["Destination"],
-                        "Norm Pengirim": d["Norm"],
-                        "Stock Pengirim": d["Stock"],
-                        "GIT Transfer Pengirim": d["GIT Transfer"],
-                        "senderBefore": bp_color_calc(sender_before, d["Norm"]),
-                        "senderAfter": bp_color_calc(sender_after, d["Norm"]),
-                        "Wilayah Tujuan": t["Wilayah"],
-                        "Depo Tujuan": t["Destination"],
-                        "receiverBefore": bp_color_calc(receiver_before, t["Norm"]),
-                        "receiverAfter": bp_color_calc(receiver_after, t["Norm"]),
-                        "Suggest Interswitch": qty,
-                        "Norm Tujuan": t["Norm"],
-                        "Stock Tujuan": t["Stock"],
-                        "GIT Transfer Tujuan": t["GIT Transfer"],
-                    })
-                    available -= qty
-
-        return pd.DataFrame(recs)
-
     with st.container(border=True):
         ic1, ic2, ic3 = st.columns([3.5, 1, 1.2])
         with ic1:
             st.markdown("**Interswitch Recommendation**")
-            st.caption("Simulasi Depo ke Depo dalam SKU dan Wilayah yang sama. Receiver priority Black → Green only; donor mempertahankan minimal 133% Norm; receiver maksimal 100% Norm.")
+            st.caption(
+                "Simulasi Depo ke Depo: **Prioritas 1** dari **Wilayah yang Sama**, **Prioritas 2** dari **Beda Wilayah (1 Provinsi)** (misal JABAR SELATAN ↔ JABAR UTARA/TENGAH). Receiver priority Black → Green; donor mempertahankan minimal 133% Norm."
+            )
         with ic2:
-            if st.button("⚡ Generate", type="primary", use_container_width=True, disabled=df.empty):
-                st.session_state.inter_df = run_interswitch_exact(df)
+            if st.button("⚡ Generate", type="primary", use_container_width=True, disabled=raw_loaded_df.empty):
+                full_inter = run_interswitch_2tier(raw_loaded_df)
+                # Terapkan filter Wilayah / Depo aktif jika user memilih filter spesifik di atas
+                if not full_inter.empty:
+                    if st.session_state.ms_wilayah:
+                        full_inter = full_inter[
+                            full_inter["Wilayah Pengirim"].isin(st.session_state.ms_wilayah)
+                            | full_inter["Wilayah Tujuan"].isin(st.session_state.ms_wilayah)
+                        ].copy()
+                    if st.session_state.ms_depo:
+                        full_inter = full_inter[
+                            full_inter["Depo Pengirim"].isin(st.session_state.ms_depo)
+                            | full_inter["Depo Tujuan"].isin(st.session_state.ms_depo)
+                        ].copy()
+                st.session_state.inter_df = full_inter
         with ic3:
             if st.session_state.inter_df is not None and not st.session_state.inter_df.empty:
                 st.download_button(
@@ -1617,25 +1857,45 @@ elif st.session_state.active_view == "Interswitch Recommendation":
                 )
 
         if st.session_state.inter_df is None or st.session_state.inter_df.empty:
-            if df.empty:
+            if raw_loaded_df.empty:
                 st.info("Belum ada data BPR. Pilih file Excel BPR lalu klik **Upload dan Convert File Excel** di atas.")
             elif st.session_state.inter_df is None:
-                st.info("Klik tombol **Generate** untuk menghitung simulasi.")
+                st.info("Klik tombol **Generate** untuk menghitung simulasi Interswitch (1 Wilayah & 1 Provinsi).")
             else:
                 st.warning("Tidak ditemukan pasangan donor & receiver yang memenuhi kriteria.")
 
             empty_inter = pd.DataFrame(columns=[
-                "SKU", "SKU Name", "Wilayah Pengirim", "Depo Pengirim",
+                "Tipe Wilayah", "SKU", "SKU Name", "Wilayah Pengirim", "Depo Pengirim",
                 "Norm Pengirim", "Stock Pengirim", "GIT Transfer Pengirim",
                 "Status Pengirim", "Wilayah Tujuan", "Depo Tujuan", "Status Tujuan",
                 "Suggest Interswitch", "Norm Tujuan", "Stock Tujuan", "GIT Transfer Tujuan"
             ])
             st.dataframe(empty_inter, hide_index=True, use_container_width=True, height=520)
         else:
-            idf = st.session_state.inter_df
-            st.success(f"**{len(idf):,} rekomendasi simulasi.** Dampak status dihitung dari Stock sebelum dan sesudah transfer; tidak ada transfer yang dieksekusi.")
+            idf_all = st.session_state.inter_df
+            cnt_same = int((idf_all["Tipe Wilayah"] == "Wilayah yang Sama").sum())
+            cnt_prov = int((idf_all["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
+
+            f_inter1, f_inter2 = st.columns([3.2, 1.8])
+            with f_inter1:
+                st.success(
+                    f"**{len(idf_all):,} rekomendasi simulasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)."
+                )
+            with f_inter2:
+                tipe_filter = st.selectbox(
+                    "Filter Tipe Wilayah",
+                    options=["Semua Tipe Wilayah", "Wilayah yang Sama", "Beda Wilayah (1 Provinsi)"],
+                    label_visibility="collapsed",
+                )
+
+            idf = (
+                idf_all[idf_all["Tipe Wilayah"] == tipe_filter].copy()
+                if tipe_filter != "Semua Tipe Wilayah"
+                else idf_all
+            )
 
             disp_inter = pd.DataFrame({
+                "Tipe Wilayah": idf["Tipe Wilayah"],
                 "SKU": idf["SKU"],
                 "SKU Name": idf["SKU Name"],
                 "Wilayah Pengirim": idf["Wilayah Pengirim"],
