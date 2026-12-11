@@ -13,16 +13,20 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 
 # ==============================================================================
-# 1. KONFIGURASI GLOBAL & PALET WARNA (SESUAI APP_CONFIG & INDEX.HTML)
+# 1. KONFIGURASI GLOBAL, SAKLAR MENU, LOGO & PALET WARNA
 # ==============================================================================
+OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
+SCHEMA_VERSION = "v5_ui_auth_git"
+
+# Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
+SHOW_STANDALONE_INTERSWITCH_MENU = False
+
 st.set_page_config(
     page_title="OT Replenishment System - UPA",
-    page_icon="📦",
+    page_icon=OT_LOGO_URL,
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
-SCHEMA_VERSION = "v4_provinsi_agen"
 
 COLORS = {
     "Black": "#000000",
@@ -72,7 +76,7 @@ LOC_GROUP_OPTIONS = [
     "AGEN UMUM",
 ]
 
-MENU_ITEMS = [
+BASE_MENU_ITEMS = [
     "Executive Summary",
     "Shortage Stock",
     "On Stock",
@@ -83,11 +87,122 @@ MENU_ITEMS = [
     "Unknown Data",
 ]
 
+MENU_ITEMS = (
+    BASE_MENU_ITEMS
+    if SHOW_STANDALONE_INTERSWITCH_MENU
+    else [m for m in BASE_MENU_ITEMS if m != "Interswitch Recommendation"]
+)
+
 CANONICAL_PARQUET_COLS = [
     "SKU_ID", "SKU_Desc", "Group Item", "Norm", "Stock",
     "Physical BP", "Physical BP Color", "GIT Transfer",
     "Location_Type", "Destination", "Wilayah", "Unit", "Source", "BPRDate"
 ]
+
+# ==============================================================================
+# 1B. GLOBAL CSS: KONTRAS LIGHT/DARK MODE & WARNA DINAMIS AVAILABILITY STOK
+# ==============================================================================
+st.markdown(
+    """
+    <style>
+    /* Paksa kontras teks global mengikuti tema aktif Streamlit (Light & Dark Mode) */
+    .stApp, .stApp p, .stApp span, .stApp label, .stApp div,
+    .stApp h1, .stApp h2, .stApp h3, .stApp h4 {
+        color: var(--text-color);
+    }
+    .kpi-card-title {
+        font-size: 0.84rem;
+        font-weight: 600;
+        color: var(--text-color);
+        opacity: 0.85;
+        margin-bottom: 8px;
+    }
+    .kpi-sub-label {
+        font-size: 0.72rem;
+        font-weight: 500;
+        color: var(--text-color);
+        opacity: 0.78;
+        margin-bottom: 2px;
+    }
+    .kpi-num-val {
+        font-size: 1.18rem;
+        font-weight: 700;
+        color: var(--text-color);
+        white-space: nowrap;
+    }
+    .kpi-avail-val {
+        font-size: 1.18rem;
+        font-weight: 800;
+        white-space: nowrap;
+        padding: 1px 7px;
+        border-radius: 6px;
+        display: inline-block;
+    }
+
+    /* Warna Dinamis Availability Stok sesuai Range Warna BPR (Kontras Optimal Light & Dark) */
+    .avail-black  { color: #FFFFFF !important; background-color: #111827; border: 1px solid #4B5563; }
+    .avail-green  { color: #15803D !important; background-color: rgba(34, 197, 94, 0.14); }
+    .avail-yellow { color: #A16207 !important; background-color: rgba(234, 179, 8, 0.18); }
+    .avail-red    { color: #DC2626 !important; background-color: rgba(239, 68, 68, 0.14); }
+    .avail-blue   { color: #1D4ED8 !important; background-color: rgba(59, 130, 246, 0.14); }
+    .avail-lbrown { color: #92400E !important; background-color: rgba(217, 119, 6, 0.16); }
+    .avail-brown  { color: #78350F !important; background-color: rgba(146, 64, 14, 0.16); }
+    .avail-dgrey  { color: #374151 !important; background-color: rgba(107, 114, 128, 0.16); }
+    .avail-tosca  { color: #0E7490 !important; background-color: rgba(6, 182, 212, 0.16); }
+
+    @media (prefers-color-scheme: dark) {
+        .avail-black  { color: #F9FAFB !important; background-color: #000000; border: 1px solid #6B7280; }
+        .avail-green  { color: #4ADE80 !important; background-color: rgba(34, 197, 94, 0.16); }
+        .avail-yellow { color: #FACC15 !important; background-color: rgba(234, 179, 8, 0.18); }
+        .avail-red    { color: #F87171 !important; background-color: rgba(239, 68, 68, 0.18); }
+        .avail-blue   { color: #60A5FA !important; background-color: rgba(59, 130, 246, 0.18); }
+        .avail-lbrown { color: #FBBF24 !important; background-color: rgba(217, 119, 6, 0.18); }
+        .avail-brown  { color: #F59E0B !important; background-color: rgba(180, 83, 9, 0.22); }
+        .avail-dgrey  { color: #D1D5DB !important; background-color: rgba(156, 163, 175, 0.18); }
+        .avail-tosca  { color: #22D3EE !important; background-color: rgba(6, 182, 212, 0.18); }
+    }
+    [data-theme="dark"] .avail-black  { color: #F9FAFB !important; background-color: #000000; border: 1px solid #6B7280; }
+    [data-theme="dark"] .avail-green  { color: #4ADE80 !important; background-color: rgba(34, 197, 94, 0.16); }
+    [data-theme="dark"] .avail-yellow { color: #FACC15 !important; background-color: rgba(234, 179, 8, 0.18); }
+    [data-theme="dark"] .avail-red    { color: #F87171 !important; background-color: rgba(239, 68, 68, 0.18); }
+    [data-theme="dark"] .avail-blue   { color: #60A5FA !important; background-color: rgba(59, 130, 246, 0.18); }
+    [data-theme="dark"] .avail-lbrown { color: #FBBF24 !important; background-color: rgba(217, 119, 6, 0.18); }
+    [data-theme="dark"] .avail-brown  { color: #F59E0B !important; background-color: rgba(180, 83, 9, 0.22); }
+    [data-theme="dark"] .avail-dgrey  { color: #D1D5DB !important; background-color: rgba(156, 163, 175, 0.18); }
+    [data-theme="dark"] .avail-tosca  { color: #22D3EE !important; background-color: rgba(6, 182, 212, 0.18); }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+def get_expected_upload_password() -> str:
+    """Mengambil password otorisasi upload BPR dari Streamlit Secrets (fallback default: OT2026)."""
+    try:
+        if "UPLOAD_PASSWORD" in st.secrets:
+            return str(st.secrets["UPLOAD_PASSWORD"]).strip()
+        if "gcp_oauth" in st.secrets and "upload_password" in st.secrets["gcp_oauth"]:
+            return str(st.secrets["gcp_oauth"]["upload_password"]).strip()
+    except Exception:
+        pass
+    return "OT2026"
+
+
+def render_page_header_with_logo(title_text: str, subtitle_text: str):
+    """Menampilkan logo OT di setiap header menu dengan kontras bersih."""
+    st.markdown(
+        f"""
+        <div style="display:flex; align-items:center; gap:14px; margin-bottom:2px;">
+            <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:40px; width:auto; object-fit:contain; border-radius:6px; background:rgba(255,255,255,0.9); padding:3px 6px;" />
+            <div>
+                <div style="font-size:1.75rem; font-weight:700; line-height:1.2; color:var(--text-color);">{title_text}</div>
+                <div style="font-size:0.86rem; opacity:0.82; color:var(--text-color);">{subtitle_text}</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 
 # ==============================================================================
 # 2. KONEKSI GOOGLE DRIVE (READ & WRITE), KATALOG PARQUET & ETL PARSER
@@ -210,7 +325,6 @@ def standardize_bpr_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
         else:
             df[col] = ""
 
-    # Ekstrak & standarisasi kolom BPRDate
     if col_map["BPRDate"] is not None:
         raw_dates = raw_df[col_map["BPRDate"]]
         if pd.api.types.is_numeric_dtype(raw_dates):
@@ -414,7 +528,6 @@ def extract_provinsi_from_wilayah(wilayah_val: str) -> str:
     if not s:
         return "LAINNYA"
 
-    # Bersihkan kode awalan seperti "90 - ", "01 - ", "R01 - ", "WILAYAH "
     s_clean = re.sub(r"^(?:90|R?\d{1,3})\s*[-–.:]\s*", "", s).strip()
     s_clean = re.sub(r"^(?:WILAYAH|WIL|AREA|REGION)\s+", "", s_clean).strip()
 
@@ -462,7 +575,6 @@ def extract_provinsi_from_wilayah(wilayah_val: str) -> str:
         if re.search(pat, s_clean):
             return label
 
-    # Fallback: buang sufiks arah mata angin / angka sub-area (misal "XXX UTARA" -> "XXX")
     base = re.sub(
         r"\b(UTARA|SELATAN|BARAT|TIMUR|TENGAH|PUSAT|1|2|3|4|5|I|II|III|IV)\b",
         "",
@@ -608,6 +720,23 @@ def bp_color_calc(stock: float, norm: float) -> str:
     return "DarkGrey"
 
 
+def get_avail_css_class(stock: float, norm: float) -> str:
+    """Menentukan class CSS dinamis Availability Stock sesuai range warna BPR."""
+    cat = bp_color_calc(stock, norm)
+    css_map = {
+        "Black": "avail-black",
+        "Green": "avail-green",
+        "Yellow": "avail-yellow",
+        "Red": "avail-red",
+        "Blue": "avail-blue",
+        "LightBrown": "avail-lbrown",
+        "Brown": "avail-brown",
+        "DarkGrey": "avail-dgrey",
+        "Tosca": "avail-tosca",
+    }
+    return css_map.get(cat, "avail-dgrey")
+
+
 def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
     """
     Simulasi Interswitch Depo-to-Depo:
@@ -666,8 +795,6 @@ def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
         if not donors or not receivers:
             continue
 
-        # Pass 1: Utamakan dari Wilayah yang Sama
-        # Pass 2: Beda Wilayah tetapi masih 1 Provinsi yang sama
         for tier_idx, tier_label in [
             (1, "Wilayah yang Sama"),
             (2, "Beda Wilayah (1 Provinsi)"),
@@ -740,7 +867,7 @@ def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
 
 
 # ==============================================================================
-# 4. HELPER STYLING TABEL & EXPORT EXCEL (XLSX)
+# 4. HELPER STYLING TABEL, TAMPILAN INTERSWITCH & EXPORT EXCEL (XLSX)
 # ==============================================================================
 def style_bp_badge(df_display: pd.DataFrame, col_name: str, color_series: pd.Series):
     if df_display.empty:
@@ -816,7 +943,7 @@ def build_category_excel(df_sub: pd.DataFrame) -> bytes:
 
 
 def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
-    """Export Excel Interswitch lengkap dengan kolom Tipe Wilayah (16 kolom ber-styling)."""
+    """Export Excel Interswitch lengkap dengan kolom Tipe Wilayah, Norm & Stock Pengirim (16 kolom)."""
     headers = [
         "Tipe Wilayah", "SKU", "SKU Name", "Wilayah Pengirim", "Depo Pengirim",
         "Norm Pengirim (KRT)", "Stock Pengirim (KRT)", "GIT Transfer Pengirim (KRT)",
@@ -903,6 +1030,27 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
+def format_interswitch_display_df(idf: pd.DataFrame) -> pd.DataFrame:
+    """Format tabel Interswitch dengan kolom lengkap termasuk Norm & Stock Pengirim."""
+    return pd.DataFrame({
+        "Tipe Wilayah": idf["Tipe Wilayah"],
+        "SKU": idf["SKU"],
+        "SKU Name": idf["SKU Name"],
+        "Wilayah Pengirim": idf["Wilayah Pengirim"],
+        "Depo Pengirim": idf["Depo Pengirim"],
+        "Norm Pengirim (KRT)": idf["Norm Pengirim"].map(lambda x: f"{x:,.0f}"),
+        "Stock Pengirim (KRT)": idf["Stock Pengirim"].map(lambda x: f"{x:,.0f}"),
+        "Status Pengirim": idf["senderBefore"] + " → " + idf["senderAfter"],
+        "Wilayah Tujuan": idf["Wilayah Tujuan"],
+        "Depo Tujuan": idf["Depo Tujuan"],
+        "Status Tujuan": idf["receiverBefore"] + " → " + idf["receiverAfter"],
+        "Suggest Interswitch (KRT)": idf["Suggest Interswitch"].map(lambda x: f"{x:,.0f}"),
+        "Norm Tujuan (KRT)": idf["Norm Tujuan"].map(lambda x: f"{x:,.0f}"),
+        "Stock Tujuan (KRT)": idf["Stock Tujuan"].map(lambda x: f"{x:,.0f}"),
+        "GIT Transfer Tujuan (KRT)": idf["GIT Transfer Tujuan"].map(lambda x: f"{x:,.0f}"),
+    })
+
+
 # ==============================================================================
 # 5. MODAL POP-UP TOP 10 + GENERATE INTERSWITCH (SAAT WARNA DIKLIK)
 # ==============================================================================
@@ -958,11 +1106,10 @@ def open_bpr_drilldown_popup(
         lambda r: f"{r['Pct']:.1f}% | {int(r['Titik']):,}", axis=1
     )
 
-    # HANYA TAMPILKAN TOP 10 SAJA
     dest_counts = dest_counts.head(10).reset_index(drop=True)
 
     max_d = int(dest_counts["Titik"].max()) if not dest_counts.empty else 0
-    bar_fill = COLORS.get(active_color, "#38BDF8")
+    bar_fill = COLORS.get(active_color, "#0284C7")
     bar_heights = max(250, len(dest_counts) * 33 + 45)
 
     selected_dest = st.session_state.popup_dest
@@ -985,7 +1132,7 @@ def open_bpr_drilldown_popup(
                 cliponaxis=False,
                 marker=dict(
                     color=bar_colors,
-                    line=dict(color="rgba(255,255,255,0.45)", width=1),
+                    line=dict(color="rgba(128,128,128,0.5)", width=1),
                 ),
                 hovertemplate=f"<b>%{{y}}</b><br>Kontribusi {color_label}: %{{text}}<extra></extra>",
             )
@@ -1000,7 +1147,7 @@ def open_bpr_drilldown_popup(
         xaxis=dict(
             range=[0, max_d * 1.30 if max_d > 0 else 10],
             showgrid=True,
-            gridcolor="rgba(128,128,128,0.2)",
+            gridcolor="rgba(128,128,128,0.22)",
             zeroline=False,
         ),
         yaxis=dict(
@@ -1037,39 +1184,32 @@ def open_bpr_drilldown_popup(
     if st.session_state.popup_show_inter:
         st.divider()
         all_inter = run_interswitch_2tier(df_full_all)
+        scope_plain = selected_dest if selected_dest else f"Top 10 {loc_upper}"
 
         if all_inter.empty:
-            st.warning("Tidak ditemukan pasangan donor & receiver Depo yang memenuhi kriteria Interswitch pada tanggal ini.")
+            st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_plain}")
         else:
             target_dests = {selected_dest} if selected_dest else set(dest_counts["Destination"])
-            scope_label = f"`{selected_dest}`" if selected_dest else f"Top 10 {loc_upper}"
 
             if active_color in ["Black", "Green"]:
-                # Shortage -> rekomendasi Depo ini bisa terima stok dari Depo mana
                 inter_sub = all_inter[all_inter["Depo Tujuan"].isin(target_dests)].copy()
-                role_desc = f"Rekomendasi **Penerimaan Stok** untuk {scope_label} (Status `{color_label}`)"
             elif active_color in ["LightBrown", "Brown", "DarkGrey"]:
-                # Excess (>133% Norm) -> rekomendasi Depo ini bisa distribusiin ke Depo mana
                 inter_sub = all_inter[all_inter["Depo Pengirim"].isin(target_dests)].copy()
-                role_desc = f"Rekomendasi **Distribusi Stok (>133% Norm)** dari {scope_label} (Status `{color_label}`)"
             else:
                 inter_sub = all_inter[
                     all_inter["Depo Tujuan"].isin(target_dests)
                     | all_inter["Depo Pengirim"].isin(target_dests)
                 ].copy()
-                role_desc = f"Rekomendasi **Interswitch** terkait {scope_label}"
 
             if inter_sub.empty:
-                st.info(
-                    f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_label} pada warna `{color_label}` (pastikan lokasi merupakan DEPO dan memiliki pasangan donor >133% Norm / receiver Black-Green di wilayah atau provinsi yang sama)."
-                )
+                st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_plain}")
             else:
                 cnt_same = int((inter_sub["Tipe Wilayah"] == "Wilayah yang Sama").sum())
                 cnt_prov = int((inter_sub["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
 
                 ih1, ih2 = st.columns([3.5, 1.3])
                 with ih1:
-                    st.markdown(f"⚡ {role_desc}")
+                    st.markdown("**Rekomendasi Interswitch**")
                     st.caption(
                         f"**{len(inter_sub):,} rekomendasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)"
                     )
@@ -1083,21 +1223,12 @@ def open_bpr_drilldown_popup(
                         key=f"dl_popup_inter_{loc_upper}_{active_color}_{selected_dest or 'top10'}",
                     )
 
-                disp_pop_inter = pd.DataFrame({
-                    "Tipe Wilayah": inter_sub["Tipe Wilayah"],
-                    "SKU": inter_sub["SKU"],
-                    "SKU Name": inter_sub["SKU Name"],
-                    "Wilayah Pengirim": inter_sub["Wilayah Pengirim"],
-                    "Depo Pengirim": inter_sub["Depo Pengirim"],
-                    "Status Pengirim": inter_sub["senderBefore"] + " → " + inter_sub["senderAfter"],
-                    "Wilayah Tujuan": inter_sub["Wilayah Tujuan"],
-                    "Depo Tujuan": inter_sub["Depo Tujuan"],
-                    "Status Tujuan": inter_sub["receiverBefore"] + " → " + inter_sub["receiverAfter"],
-                    "Suggest (KRT)": inter_sub["Suggest Interswitch"].map(lambda x: f"{x:,.0f}"),
-                    "Norm Tujuan": inter_sub["Norm Tujuan"].map(lambda x: f"{x:,.0f}"),
-                    "Stock Tujuan": inter_sub["Stock Tujuan"].map(lambda x: f"{x:,.0f}"),
-                })
-                st.dataframe(disp_pop_inter, hide_index=True, use_container_width=True, height=300)
+                st.dataframe(
+                    format_interswitch_display_df(inter_sub),
+                    hide_index=True,
+                    use_container_width=True,
+                    height=300,
+                )
 
     # ==========================================================================
     # DETAIL TABEL & EXPORT EXCEL (MUNCUL SETELAH SALAH SATU DARI TOP 10 DIKLIK)
@@ -1146,8 +1277,12 @@ def open_bpr_drilldown_popup(
 # ==============================================================================
 if "active_view" not in st.session_state:
     st.session_state.active_view = "Executive Summary"
+if st.session_state.active_view not in MENU_ITEMS:
+    st.session_state.active_view = "Executive Summary"
 if "inter_df" not in st.session_state:
     st.session_state.inter_df = None
+if "cat_show_inter" not in st.session_state:
+    st.session_state.cat_show_inter = False
 if "selected_bpr_date" not in st.session_state:
     st.session_state.selected_bpr_date = None
 if "ms_lokasi" not in st.session_state:
@@ -1160,6 +1295,8 @@ if "trend_metric" not in st.session_state:
     st.session_state.trend_metric = "Stock"
 if "upload_feedback" not in st.session_state:
     st.session_state.upload_feedback = None
+if "upload_authorized" not in st.session_state:
+    st.session_state.upload_authorized = False
 if "popup_trigger" not in st.session_state:
     st.session_state.popup_trigger = False
 if "popup_color" not in st.session_state:
@@ -1187,7 +1324,6 @@ except Exception as e:
 
 available_dates = [item["bpr_date"] for item in drive_catalog]
 
-# Default tanggal analisis = tanggal terakhir berdasarkan NAMA FILE PARQUET (index 0)
 if available_dates:
     if st.session_state.selected_bpr_date not in available_dates:
         st.session_state.selected_bpr_date = available_dates[0]
@@ -1195,11 +1331,21 @@ else:
     st.session_state.selected_bpr_date = None
 
 # ==============================================================================
-# 7. SIDEBAR NAVIGASI
+# 7. SIDEBAR NAVIGASI (DENGAN LOGO OT)
 # ==============================================================================
 with st.sidebar:
-    st.markdown("### 📦 OT REPLENISHMENT - UPA")
-    st.caption("BPR Inventory Intelligence")
+    st.markdown(
+        f"""
+        <div style="display:flex; align-items:center; gap:10px; margin-bottom:4px;">
+            <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:34px; width:auto; object-fit:contain; border-radius:6px; background:rgba(255,255,255,0.92); padding:2px 5px;" />
+            <div>
+                <div style="font-size:1.05rem; font-weight:700; line-height:1.15; color:var(--text-color);">OT REPLENISHMENT</div>
+                <div style="font-size:0.75rem; opacity:0.8; color:var(--text-color);">UPA Inventory Intelligence</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     st.divider()
 
     selected_menu = st.radio(
@@ -1214,22 +1360,26 @@ with st.sidebar:
         st.session_state.popup_trigger = False
         st.session_state.popup_dest = None
         st.session_state.popup_show_inter = False
+        st.session_state.cat_show_inter = False
         st.rerun()
 
 # ==============================================================================
-# 8. HEADER, MANUAL UPLOAD & CROSS-FILTER BAR (TANGGAL, LOKASI, WILAYAH, DEPO)
+# 8. HEADER (DENGAN LOGO OT), OTORISASI UPLOAD BPR & CROSS-FILTER BAR
 # ==============================================================================
 col_title, col_reset = st.columns([5, 1])
 with col_title:
-    date_badge = f" • Tanggal BPR: **{st.session_state.selected_bpr_date}**" if st.session_state.selected_bpr_date else ""
-    st.title(st.session_state.active_view)
-    st.caption(f"BPR Inventory Intelligence & Replenishment Simulation{date_badge}")
+    date_badge = f" • Tanggal BPR: <b>{st.session_state.selected_bpr_date}</b>" if st.session_state.selected_bpr_date else ""
+    render_page_header_with_logo(
+        st.session_state.active_view,
+        f"BPR Inventory Intelligence & Replenishment Simulation{date_badge}",
+    )
 with col_reset:
     if st.button("Reset Filter", use_container_width=True):
         st.session_state.active_view = "Executive Summary"
         st.session_state.popup_trigger = False
         st.session_state.popup_dest = None
         st.session_state.popup_show_inter = False
+        st.session_state.cat_show_inter = False
         st.session_state.ms_lokasi = []
         st.session_state.ms_wilayah = []
         st.session_state.ms_depo = []
@@ -1239,52 +1389,87 @@ with col_reset:
         st.rerun()
 
 with st.container(border=True):
-    up_col1, up_col2 = st.columns([1.7, 1])
+    # ==========================================================================
+    # OTORISASI PASSWORD UNTUK UPLOAD BPR
+    # ==========================================================================
+    if not st.session_state.upload_authorized:
+        auth_c1, auth_c2, auth_c3 = st.columns([2.4, 1.5, 1.1])
+        with auth_c1:
+            st.markdown("**🔒 Upload File Excel BPR (Terkunci)**")
+            st.caption("Masukkan password otorisasi untuk membuka akses upload & konversi BPR ke Google Drive.")
+        with auth_c2:
+            pwd_input = st.text_input(
+                "Password Otorisasi",
+                type="password",
+                placeholder="Masukkan password upload...",
+                label_visibility="collapsed",
+                key="upload_pwd_input",
+            )
+        with auth_c3:
+            if st.button("🔓 Buka Akses Upload", type="primary", use_container_width=True):
+                if pwd_input == get_expected_upload_password():
+                    st.session_state.upload_authorized = True
+                    st.session_state.upload_feedback = None
+                    st.rerun()
+                else:
+                    st.session_state.upload_feedback = (
+                        "error",
+                        "Password otorisasi upload salah. Silakan coba lagi.",
+                    )
+    else:
+        up_col1, up_col2 = st.columns([1.7, 1])
 
-    with up_col1:
-        st.markdown("**Upload File Excel BPR (.xlsx / .xls)**")
-        uploaded_excel = st.file_uploader(
-            "Pilih atau drag file Excel BPR ke sini, lalu klik tombol Upload dan Convert di sebelah kanan",
-            type=["xlsx", "xls"],
-            label_visibility="collapsed",
-        )
+        with up_col1:
+            st.markdown("**Upload File Excel BPR (.xlsx / .xls)**")
+            uploaded_excel = st.file_uploader(
+                "Pilih atau drag file Excel BPR ke sini, lalu klik tombol Upload dan Convert di sebelah kanan",
+                type=["xlsx", "xls"],
+                label_visibility="collapsed",
+            )
 
-    with up_col2:
-        st.markdown("**Konversi & Simpan ke Google Drive**")
-        st.caption("Konversi otomatis ke `BPR_ALL _(BPRDate).parquet` saat tombol diklik.")
-        if st.button("🚀 Upload dan Convert File Excel", type="primary", use_container_width=True):
-            if uploaded_excel is None:
-                st.session_state.upload_feedback = (
-                    "warning",
-                    "Silakan pilih atau drag file Excel (.xlsx / .xls) terlebih dahulu sebelum menekan tombol **Upload dan Convert File Excel**.",
-                )
-            else:
-                with st.spinner("Membaca Excel, mengonversi ke Parquet, dan menyimpan ke Google Drive..."):
-                    try:
-                        folder_id = extract_folder_id(st.secrets["BPR_SOURCE_FOLDER_ID"])
-                        buf_xl = io.BytesIO(uploaded_excel.getvalue())
-                        raw_xl_df, sheet_xl = parse_excel_or_csv_buffer(buf_xl, uploaded_excel.name)
-                        clean_xl_df = standardize_bpr_dataframe(raw_xl_df)
-                        bpr_date_str = extract_bpr_date_label(clean_xl_df)
-                        pq_name = f"BPR_ALL _{bpr_date_str}.parquet"
-                        pq_bytes = convert_df_to_parquet_bytes(clean_xl_df)
+        with up_col2:
+            h_up1, h_up2 = st.columns([2.4, 1])
+            with h_up1:
+                st.markdown("**Konversi & Simpan ke Google Drive**")
+            with h_up2:
+                if st.button("🔒 Kunci", use_container_width=True, help="Kunci kembali akses upload BPR"):
+                    st.session_state.upload_authorized = False
+                    st.rerun()
+            st.caption("Konversi otomatis ke `BPR_ALL _(BPRDate).parquet` saat tombol diklik.")
+            if st.button("🚀 Upload dan Convert File Excel", type="primary", use_container_width=True):
+                if uploaded_excel is None:
+                    st.session_state.upload_feedback = (
+                        "warning",
+                        "Silakan pilih atau drag file Excel (.xlsx / .xls) terlebih dahulu sebelum menekan tombol **Upload dan Convert File Excel**.",
+                    )
+                else:
+                    with st.spinner("Membaca Excel, mengonversi ke Parquet, dan menyimpan ke Google Drive..."):
+                        try:
+                            folder_id = extract_folder_id(st.secrets["BPR_SOURCE_FOLDER_ID"])
+                            buf_xl = io.BytesIO(uploaded_excel.getvalue())
+                            raw_xl_df, sheet_xl = parse_excel_or_csv_buffer(buf_xl, uploaded_excel.name)
+                            clean_xl_df = standardize_bpr_dataframe(raw_xl_df)
+                            bpr_date_str = extract_bpr_date_label(clean_xl_df)
+                            pq_name = f"BPR_ALL _{bpr_date_str}.parquet"
+                            pq_bytes = convert_df_to_parquet_bytes(clean_xl_df)
 
-                        save_status = upload_parquet_to_drive(folder_id, pq_name, pq_bytes)
-                        list_bpr_parquet_catalog.clear()
-                        load_bpr_file_by_id.clear()
+                            save_status = upload_parquet_to_drive(folder_id, pq_name, pq_bytes)
+                            list_bpr_parquet_catalog.clear()
+                            load_bpr_file_by_id.clear()
 
-                        st.session_state.selected_bpr_date = None
-                        st.session_state.inter_df = None
-                        st.session_state.upload_feedback = (
-                            "success",
-                            f"File **`{uploaded_excel.name}`** ({len(clean_xl_df):,} baris, Sheet: `{sheet_xl}`) berhasil dikonversi menjadi **`{pq_name}`** dan **{save_status}**.",
-                        )
-                        st.rerun()
-                    except Exception as conv_err:
-                        st.session_state.upload_feedback = (
-                            "error",
-                            f"Gagal upload & convert file Excel: {conv_err}",
-                        )
+                            st.session_state.selected_bpr_date = None
+                            st.session_state.inter_df = None
+                            st.session_state.cat_show_inter = False
+                            st.session_state.upload_feedback = (
+                                "success",
+                                f"File **`{uploaded_excel.name}`** ({len(clean_xl_df):,} baris, Sheet: `{sheet_xl}`) berhasil dikonversi menjadi **`{pq_name}`** dan **{save_status}**.",
+                            )
+                            st.rerun()
+                        except Exception as conv_err:
+                            st.session_state.upload_feedback = (
+                                "error",
+                                f"Gagal upload & convert file Excel: {conv_err}",
+                            )
 
     if st.session_state.upload_feedback is not None:
         fb_type, fb_msg = st.session_state.upload_feedback
@@ -1334,6 +1519,7 @@ with st.container(border=True):
             if chosen_date != st.session_state.selected_bpr_date:
                 st.session_state.selected_bpr_date = chosen_date
                 st.session_state.inter_df = None
+                st.session_state.cat_show_inter = False
                 st.rerun()
         else:
             st.selectbox(
@@ -1358,7 +1544,6 @@ with st.container(border=True):
             placeholder="Semua Lokasi",
         )
 
-    # Cross-filtering Tahap 1: Wilayah hanya menampilkan Wilayah milik Lokasi terpilih
     df_by_loc = (
         raw_loaded_df[raw_loaded_df["_loc_group"].isin(st.session_state.ms_lokasi)]
         if (not raw_loaded_df.empty and st.session_state.ms_lokasi)
@@ -1379,7 +1564,6 @@ with st.container(border=True):
             placeholder="Semua Wilayah",
         )
 
-    # Cross-filtering Tahap 2: Depo hanya menampilkan Destination milik Lokasi & Wilayah terpilih
     df_by_loc_wil = (
         df_by_loc[df_by_loc["Wilayah"].isin(st.session_state.ms_wilayah)]
         if (not df_by_loc.empty and st.session_state.ms_wilayah)
@@ -1400,14 +1584,13 @@ with st.container(border=True):
             placeholder="Semua Depo",
         )
 
-    # Status Bar Sumber Data
     if drive_error_msg is not None:
         st.warning(
             f"Koneksi Google Drive belum memuat file ({drive_error_msg}). Tampilan dalam mode kosong (*blank*)."
         )
     elif active_meta is None:
         st.info(
-            "Belum ada file Parquet BPR di Google Drive Source Folder. Tampilan saat ini dalam mode kosong (*blank*) — silakan pilih file Excel BPR lalu klik **Upload dan Convert File Excel**."
+            "Belum ada file Parquet BPR di Google Drive Source Folder. Tampilan saat ini dalam mode kosong (*blank*) — buka akses upload di atas lalu pilih file Excel BPR."
         )
     else:
         loc_txt = ", ".join(st.session_state.ms_lokasi) if st.session_state.ms_lokasi else "Semua Lokasi"
@@ -1415,7 +1598,6 @@ with st.container(border=True):
             f"Menampilkan Tanggal Analisis **`{active_meta['bpr_date']}`** • Sumber: **`{active_meta['name']}`** ({len(raw_loaded_df):,} baris, Sheet: `{sheet_name}`) • Filter Lokasi: **`{loc_txt}`**."
         )
 
-# Terapkan seluruh cross-filter (Lokasi, Wilayah, Depo) ke dataset aktif
 df = apply_location_cross_filters(
     raw_loaded_df,
     st.session_state.ms_lokasi,
@@ -1424,7 +1606,6 @@ df = apply_location_cross_filters(
 )
 valid_df = df[~df["_excluded"]].copy() if not df.empty else create_empty_bpr_df()
 
-# Buka Modal Pop-Up Top 10 jika dipicu oleh klik warna pada BPR Color
 if st.session_state.popup_trigger and st.session_state.popup_color and st.session_state.popup_scope_title:
     st.session_state.popup_trigger = False
     open_bpr_drilldown_popup(
@@ -1437,7 +1618,7 @@ if st.session_state.popup_trigger and st.session_state.popup_color and st.sessio
     )
 
 # ==============================================================================
-# 9. VIEW 1: EXECUTIVE SUMMARY (4 KPI COMPACT + 1 TREND CHART + BAR + TOP 10)
+# 9. VIEW 1: EXECUTIVE SUMMARY (4 KPI + GIT + 1 TREND CHART + BAR + TOP 10)
 # ==============================================================================
 def render_single_trend_chart(trend_df: pd.DataFrame):
     with st.container(border=True):
@@ -1464,21 +1645,21 @@ def render_single_trend_chart(trend_df: pd.DataFrame):
         if selected_metric == "Stock":
             y_vals = trend_df["Stock"]
             text_vals = [f"{v:,.0f}" for v in y_vals]
-            line_color = "#6FDBE3"
+            line_color = "#0284C7"
             hover_tpl = "Tanggal: %{x}<br>Total Stock: %{y:,.0f} KRT<extra></extra>"
             y_tick_suffix = ""
             y_sep = True
         elif selected_metric == "Norm":
             y_vals = trend_df["Norm"]
             text_vals = [f"{v:,.0f}" for v in y_vals]
-            line_color = "#FCCD64"
+            line_color = "#D97706"
             hover_tpl = "Tanggal: %{x}<br>Total Norm: %{y:,.0f} KRT<extra></extra>"
             y_tick_suffix = ""
             y_sep = True
         else:
             y_vals = trend_df["Availability"]
             text_vals = [f"{v:.1f}%" for v in y_vals]
-            line_color = "#34D399"
+            line_color = "#16A34A"
             hover_tpl = "Tanggal: %{x}<br>Availability Stock: %{y:.1f}%<extra></extra>"
             y_tick_suffix = "%"
             y_sep = False
@@ -1507,7 +1688,7 @@ def render_single_trend_chart(trend_df: pd.DataFrame):
             xaxis=dict(type="category", showgrid=False),
             yaxis=dict(
                 range=[0, max_y * 1.28 if max_y > 0 else 10],
-                gridcolor="rgba(128,128,128,0.2)",
+                gridcolor="rgba(128,128,128,0.22)",
                 ticksuffix=y_tick_suffix,
                 separatethousands=y_sep,
             ),
@@ -1538,7 +1719,7 @@ def render_bpr_bar_section(sub_df: pd.DataFrame, scope_title: str, loc_groups: l
                 cliponaxis=False,
                 marker=dict(
                     color=[COLORS[c] for c in ORDER],
-                    line=dict(color="rgba(255,255,255,0.4)", width=1),
+                    line=dict(color="rgba(128,128,128,0.5)", width=1),
                 ),
                 hovertemplate="<b>%{y}</b><br>Distribusi: %{text}<extra></extra>",
             )
@@ -1553,7 +1734,7 @@ def render_bpr_bar_section(sub_df: pd.DataFrame, scope_title: str, loc_groups: l
         xaxis=dict(
             range=[0, max_cnt * 1.32 if max_cnt > 0 else 10],
             showgrid=True,
-            gridcolor="rgba(128,128,128,0.2)",
+            gridcolor="rgba(128,128,128,0.22)",
             zeroline=False,
         ),
         yaxis=dict(
@@ -1622,27 +1803,34 @@ def render_top10_table(sub_df: pd.DataFrame, cats: list, mode: str):
     st.caption(f"Top {len(disp)} baris • Peringkat berdasarkan {metric_col}")
 
 
-def render_compact_kpi_card(title: str, norm_val: float, stock_val: float):
+def render_compact_kpi_card(title: str, norm_val: float, stock_val: float, git_val: float):
     avail_pct = (stock_val / norm_val * 100.0) if norm_val > 0 else 0.0
+    avail_cls = get_avail_css_class(stock_val, norm_val)
     with st.container(border=True):
-        st.markdown(f"<div style='font-size:0.82rem; opacity:0.75; margin-bottom:6px;'>{title}</div>", unsafe_allow_html=True)
-        c1, c2, c3 = st.columns([1.15, 1.15, 0.85])
+        st.markdown(f"<div class='kpi-card-title'>{title}</div>", unsafe_allow_html=True)
+        c1, c2, c3, c4 = st.columns([1.08, 1.08, 0.9, 0.94])
         with c1:
             st.markdown(
-                f"<div style='font-size:0.72rem; opacity:0.7;'>Total Norm</div>"
-                f"<div style='font-size:1.25rem; font-weight:700; white-space:nowrap;'>{norm_val:,.0f}</div>",
+                f"<div class='kpi-sub-label'>Total Norm</div>"
+                f"<div class='kpi-num-val'>{norm_val:,.0f}</div>",
                 unsafe_allow_html=True,
             )
         with c2:
             st.markdown(
-                f"<div style='font-size:0.72rem; opacity:0.7;'>Total Stock</div>"
-                f"<div style='font-size:1.25rem; font-weight:700; white-space:nowrap;'>{stock_val:,.0f}</div>",
+                f"<div class='kpi-sub-label'>Total Stock</div>"
+                f"<div class='kpi-num-val'>{stock_val:,.0f}</div>",
                 unsafe_allow_html=True,
             )
         with c3:
             st.markdown(
-                f"<div style='font-size:0.72rem; opacity:0.7;'>Availability</div>"
-                f"<div style='font-size:1.25rem; font-weight:700; color:#34D399; white-space:nowrap;'>{avail_pct:.1f}%</div>",
+                f"<div class='kpi-sub-label'>GIT</div>"
+                f"<div class='kpi-num-val'>{git_val:,.0f}</div>",
+                unsafe_allow_html=True,
+            )
+        with c4:
+            st.markdown(
+                f"<div class='kpi-sub-label'>Availability</div>"
+                f"<div class='kpi-avail-val {avail_cls}'>{avail_pct:.1f}%</div>",
                 unsafe_allow_html=True,
             )
 
@@ -1662,29 +1850,32 @@ if st.session_state.active_view == "Executive Summary":
 
     norm_lda = float(lda_df["Norm"].sum()) if not lda_df.empty else 0.0
     stock_lda = float(lda_df["Stock"].sum()) if not lda_df.empty else 0.0
+    git_lda = float(lda_df["GIT Transfer"].sum()) if not lda_df.empty else 0.0
 
     norm_l = float(ldc_df["Norm"].sum()) if not ldc_df.empty else 0.0
     stock_l = float(ldc_df["Stock"].sum()) if not ldc_df.empty else 0.0
+    git_l = float(ldc_df["GIT Transfer"].sum()) if not ldc_df.empty else 0.0
 
     norm_d = float(depo_kpi_df["Norm"].sum()) if not depo_kpi_df.empty else 0.0
     stock_d = float(depo_kpi_df["Stock"].sum()) if not depo_kpi_df.empty else 0.0
+    git_d = float(depo_kpi_df["GIT Transfer"].sum()) if not depo_kpi_df.empty else 0.0
 
-    # 4 Kartu KPI Ringkas (Unique SKU, Total LDC+DEPO+AGEN, LDC, DEPO Umum & SPM)
-    k1, k2, k3, k4 = st.columns([0.75, 1.45, 1.4, 1.4])
+    # 4 Kartu KPI Ringkas (Unique SKU, Total LDC+DEPO+AGEN, LDC, DEPO Umum & SPM + GIT)
+    k1, k2, k3, k4 = st.columns([0.55, 1.5, 1.47, 1.48])
     with k1:
         with st.container(border=True):
-            st.markdown("<div style='font-size:0.82rem; opacity:0.75; margin-bottom:6px;'>Unique SKU</div>", unsafe_allow_html=True)
+            st.markdown("<div class='kpi-card-title'>Unique SKU</div>", unsafe_allow_html=True)
             st.markdown(
-                f"<div style='font-size:0.72rem; opacity:0.7;'>Total SKU</div>"
-                f"<div style='font-size:1.25rem; font-weight:700; white-space:nowrap;'>{uniq_sku:,}</div>",
+                f"<div class='kpi-sub-label'>Total SKU</div>"
+                f"<div class='kpi-num-val'>{uniq_sku:,}</div>",
                 unsafe_allow_html=True,
             )
     with k2:
-        render_compact_kpi_card("Total LDC, DEPO & AGEN (KRT)", norm_lda, stock_lda)
+        render_compact_kpi_card("Total LDC, DEPO & AGEN (KRT)", norm_lda, stock_lda, git_lda)
     with k3:
-        render_compact_kpi_card("LDC (KRT)", norm_l, stock_l)
+        render_compact_kpi_card("LDC (KRT)", norm_l, stock_l, git_l)
     with k4:
-        render_compact_kpi_card("DEPO Umum & SPM (KRT)", norm_d, stock_d)
+        render_compact_kpi_card("DEPO Umum & SPM (KRT)", norm_d, stock_d, git_d)
 
     # 1 Line Chart Tren 7 Hari dengan Filter Stock / Norm / Availability Stock
     trend_7d_df = (
@@ -1739,7 +1930,7 @@ if st.session_state.active_view == "Executive Summary":
             render_top10_table(depo_agen_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
 
 # ==============================================================================
-# 10. VIEW 2-6: CATEGORY VIEWS (SHORTAGE, ON STOCK, EXCESS, UNDEFINED, DISCONTINUING)
+# 10. VIEW 2-6: CATEGORY VIEWS + GENERATE INTERSWITCH DI SHORTAGE & EXCESS
 # ==============================================================================
 elif st.session_state.active_view in [
     "Shortage Stock", "On Stock", "Excess Stock", "Undefined Stock", "Discontinuing Stock"
@@ -1753,6 +1944,7 @@ elif st.session_state.active_view in [
         "Discontinuing Stock": ["Moss"],
     }
     target_colors = conf_map[view_name]
+    supports_interswitch = view_name in ["Shortage Stock", "Excess Stock"]
 
     cat_df = valid_df.copy()
     if not cat_df.empty:
@@ -1783,17 +1975,34 @@ elif st.session_state.active_view in [
         info_str += f" • **{uniq_pts:,} titik unik** • Total Stock **{tot_qty:,.0f} KRT**"
 
     with st.container(border=True):
-        top_c1, top_c2 = st.columns([4, 1])
+        if supports_interswitch:
+            top_c1, top_c2, top_c3 = st.columns([3.2, 1.35, 1.15])
+        else:
+            top_c1, top_c3 = st.columns([4.5, 1.15])
+            top_c2 = None
+
         with top_c1:
             st.markdown(info_str)
-        with top_c2:
+
+        if top_c2 is not None:
+            with top_c2:
+                if st.button(
+                    "⚡ Generate Interswitch",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=raw_loaded_df.empty,
+                    key=f"btn_gen_inter_{view_name}",
+                ):
+                    st.session_state.cat_show_inter = True
+
+        with top_c3:
             slug = view_name.lower().split()[0]
             st.download_button(
                 "📥 Export to Excel",
                 data=build_category_excel(cat_df),
                 file_name=f"OT_{slug}_stock.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary",
+                type="secondary" if supports_interswitch else "primary",
                 use_container_width=True,
                 disabled=cat_df.empty,
             )
@@ -1803,7 +2012,7 @@ elif st.session_state.active_view in [
                 "SKU", "SKU Name", "Group Item", "Norm (KRT)", "Stock (KRT)",
                 "Physical BP", "GIT Transfer (KRT)", "Location Type", "Destination"
             ])
-            st.dataframe(disp_cat, hide_index=True, use_container_width=True, height=520)
+            st.dataframe(disp_cat, hide_index=True, use_container_width=True, height=460)
         else:
             disp_cat = pd.DataFrame({
                 "SKU": cat_df["SKU_ID"],
@@ -1817,23 +2026,99 @@ elif st.session_state.active_view in [
                 "Destination": cat_df["Destination"],
             })
             styled_cat = style_bp_badge(disp_cat, "Physical BP", cat_df["_color"])
-            st.dataframe(styled_cat, hide_index=True, use_container_width=True, height=520)
+            st.dataframe(styled_cat, hide_index=True, use_container_width=True, height=460)
+
+    # ==========================================================================
+    # PANEL HASIL GENERATE INTERSWITCH DI MENU SHORTAGE STOCK & EXCESS STOCK
+    # ==========================================================================
+    if supports_interswitch and st.session_state.cat_show_inter:
+        with st.container(border=True):
+            all_inter = run_interswitch_2tier(raw_loaded_df)
+
+            if st.session_state.ms_depo:
+                scope_label = ", ".join(st.session_state.ms_depo)
+            elif st.session_state.ms_wilayah:
+                scope_label = ", ".join(st.session_state.ms_wilayah)
+            elif st.session_state.ms_lokasi:
+                scope_label = ", ".join(st.session_state.ms_lokasi)
+            else:
+                scope_label = view_name
+
+            if all_inter.empty or cat_df.empty:
+                st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_label}")
+            else:
+                depo_cat = cat_df[cat_df["Location_Type"].str.upper() == "DEPO"]
+                target_dests = set(depo_cat["Destination"].unique())
+                target_skus = set(depo_cat["SKU_ID"].unique())
+
+                if view_name == "Shortage Stock":
+                    inter_filtered = all_inter[
+                        all_inter["Depo Tujuan"].isin(target_dests)
+                        & all_inter["SKU"].isin(target_skus)
+                    ].copy()
+                else:
+                    inter_filtered = all_inter[
+                        all_inter["Depo Pengirim"].isin(target_dests)
+                        & all_inter["SKU"].isin(target_skus)
+                    ].copy()
+
+                if inter_filtered.empty:
+                    st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_label}")
+                else:
+                    cnt_same = int((inter_filtered["Tipe Wilayah"] == "Wilayah yang Sama").sum())
+                    cnt_prov = int((inter_filtered["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
+
+                    ih1, ih2, ih3 = st.columns([2.6, 1.4, 1.15])
+                    with ih1:
+                        st.markdown("**Rekomendasi Interswitch**")
+                        st.caption(
+                            f"**{len(inter_filtered):,} rekomendasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)"
+                        )
+                    with ih2:
+                        tipe_cat_filter = st.selectbox(
+                            "Filter Tipe Wilayah",
+                            options=["Semua Tipe Wilayah", "Wilayah yang Sama", "Beda Wilayah (1 Provinsi)"],
+                            label_visibility="collapsed",
+                            key=f"sel_tipe_inter_{view_name}",
+                        )
+                    with ih3:
+                        slug_v = view_name.lower().split()[0]
+                        st.download_button(
+                            "📥 Export Interswitch",
+                            data=build_interswitch_excel(inter_filtered),
+                            file_name=f"OT_Interswitch_{slug_v}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            type="primary",
+                            use_container_width=True,
+                            key=f"dl_cat_inter_{view_name}",
+                        )
+
+                    if tipe_cat_filter != "Semua Tipe Wilayah":
+                        inter_filtered = inter_filtered[
+                            inter_filtered["Tipe Wilayah"] == tipe_cat_filter
+                        ].copy()
+
+                    st.dataframe(
+                        format_interswitch_display_df(inter_filtered),
+                        hide_index=True,
+                        use_container_width=True,
+                        height=420,
+                    )
 
 # ==============================================================================
-# 11. VIEW 7: INTERSWITCH RECOMMENDATION (2-TIER: WILAYAH SAMA -> 1 PROVINSI)
+# 11. VIEW 7: INTERSWITCH RECOMMENDATION (TERSIMPAN - AKTIF JIKA SAKLAR = TRUE)
 # ==============================================================================
 elif st.session_state.active_view == "Interswitch Recommendation":
     with st.container(border=True):
         ic1, ic2, ic3 = st.columns([3.5, 1, 1.2])
         with ic1:
-            st.markdown("**Interswitch Recommendation**")
+            st.markdown("**Rekomendasi Interswitch**")
             st.caption(
-                "Simulasi Depo ke Depo: **Prioritas 1** dari **Wilayah yang Sama**, **Prioritas 2** dari **Beda Wilayah (1 Provinsi)** (misal JABAR SELATAN ↔ JABAR UTARA/TENGAH). Receiver priority Black → Green; donor mempertahankan minimal 133% Norm."
+                "Simulasi Depo ke Depo: **Prioritas 1** dari **Wilayah yang Sama**, **Prioritas 2** dari **Beda Wilayah (1 Provinsi)**. Receiver priority Black → Green; donor mempertahankan minimal 133% Norm."
             )
         with ic2:
             if st.button("⚡ Generate", type="primary", use_container_width=True, disabled=raw_loaded_df.empty):
                 full_inter = run_interswitch_2tier(raw_loaded_df)
-                # Terapkan filter Wilayah / Depo aktif jika user memilih filter spesifik di atas
                 if not full_inter.empty:
                     if st.session_state.ms_wilayah:
                         full_inter = full_inter[
@@ -1858,17 +2143,19 @@ elif st.session_state.active_view == "Interswitch Recommendation":
 
         if st.session_state.inter_df is None or st.session_state.inter_df.empty:
             if raw_loaded_df.empty:
-                st.info("Belum ada data BPR. Pilih file Excel BPR lalu klik **Upload dan Convert File Excel** di atas.")
+                st.info("Belum ada data BPR. Buka akses upload di atas lalu pilih file Excel BPR.")
             elif st.session_state.inter_df is None:
                 st.info("Klik tombol **Generate** untuk menghitung simulasi Interswitch (1 Wilayah & 1 Provinsi).")
             else:
-                st.warning("Tidak ditemukan pasangan donor & receiver yang memenuhi kriteria.")
+                scope_txt = ", ".join(st.session_state.ms_depo or st.session_state.ms_wilayah) or "filter aktif"
+                st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_txt}")
 
             empty_inter = pd.DataFrame(columns=[
                 "Tipe Wilayah", "SKU", "SKU Name", "Wilayah Pengirim", "Depo Pengirim",
-                "Norm Pengirim", "Stock Pengirim", "GIT Transfer Pengirim",
-                "Status Pengirim", "Wilayah Tujuan", "Depo Tujuan", "Status Tujuan",
-                "Suggest Interswitch", "Norm Tujuan", "Stock Tujuan", "GIT Transfer Tujuan"
+                "Norm Pengirim (KRT)", "Stock Pengirim (KRT)", "Status Pengirim",
+                "Wilayah Tujuan", "Depo Tujuan", "Status Tujuan",
+                "Suggest Interswitch (KRT)", "Norm Tujuan (KRT)", "Stock Tujuan (KRT)",
+                "GIT Transfer Tujuan (KRT)"
             ])
             st.dataframe(empty_inter, hide_index=True, use_container_width=True, height=520)
         else:
@@ -1894,25 +2181,12 @@ elif st.session_state.active_view == "Interswitch Recommendation":
                 else idf_all
             )
 
-            disp_inter = pd.DataFrame({
-                "Tipe Wilayah": idf["Tipe Wilayah"],
-                "SKU": idf["SKU"],
-                "SKU Name": idf["SKU Name"],
-                "Wilayah Pengirim": idf["Wilayah Pengirim"],
-                "Depo Pengirim": idf["Depo Pengirim"],
-                "Norm Pengirim": idf["Norm Pengirim"].map(lambda x: f"{x:,.0f}"),
-                "Stock Pengirim": idf["Stock Pengirim"].map(lambda x: f"{x:,.0f}"),
-                "GIT Transfer Pengirim": idf["GIT Transfer Pengirim"].map(lambda x: f"{x:,.0f}"),
-                "Status Pengirim": idf["senderBefore"] + " → " + idf["senderAfter"],
-                "Wilayah Tujuan": idf["Wilayah Tujuan"],
-                "Depo Tujuan": idf["Depo Tujuan"],
-                "Status Tujuan": idf["receiverBefore"] + " → " + idf["receiverAfter"],
-                "Suggest Interswitch": idf["Suggest Interswitch"].map(lambda x: f"{x:,.0f}"),
-                "Norm Tujuan": idf["Norm Tujuan"].map(lambda x: f"{x:,.0f}"),
-                "Stock Tujuan": idf["Stock Tujuan"].map(lambda x: f"{x:,.0f}"),
-                "GIT Transfer Tujuan": idf["GIT Transfer Tujuan"].map(lambda x: f"{x:,.0f}"),
-            })
-            st.dataframe(disp_inter, hide_index=True, use_container_width=True, height=520)
+            st.dataframe(
+                format_interswitch_display_df(idf),
+                hide_index=True,
+                use_container_width=True,
+                height=520,
+            )
 
 # ==============================================================================
 # 12. VIEW 8: UNKNOWN DATA (REPLIKA EXACT RENDERUNKNOWN DI INDEX.HTML)
