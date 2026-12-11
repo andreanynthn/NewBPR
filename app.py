@@ -1304,8 +1304,7 @@ def open_bpr_drilldown_popup(
         plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(
             range=[0, max_d * 1.30 if max_d > 0 else 10],
-            showgrid=True,
-            gridcolor="rgba(128,128,128,0.22)",
+            showgrid=False,
             zeroline=False,
         ),
         yaxis=dict(
@@ -2291,11 +2290,12 @@ else:
                         x=0,
                         font=dict(size=10 if compact_header else 11),
                     ),
-                    xaxis=dict(type="category", showgrid=False),
+                    xaxis=dict(type="category", showgrid=False, zeroline=False),
                     yaxis=dict(
                         range=[0, 100],
                         ticksuffix="%",
-                        gridcolor="rgba(128,128,128,0.22)",
+                        showgrid=False,
+                        zeroline=False,
                     ),
                 )
                 st.plotly_chart(fig_stack, use_container_width=True, key=f"trend_chart_stacked{key_suffix}")
@@ -2344,10 +2344,11 @@ else:
                 margin=dict(t=24, b=8, l=8, r=16),
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="rgba(0,0,0,0)",
-                xaxis=dict(type="category", showgrid=False),
+                xaxis=dict(type="category", showgrid=False, zeroline=False),
                 yaxis=dict(
                     range=[0, max_y * 1.28 if max_y > 0 else 10],
-                    gridcolor="rgba(128,128,128,0.22)",
+                    showgrid=False,
+                    zeroline=False,
                     ticksuffix=y_tick_suffix,
                     separatethousands=y_sep,
                 ),
@@ -2398,8 +2399,7 @@ else:
             plot_bgcolor="rgba(0,0,0,0)",
             xaxis=dict(
                 range=[0, max_cnt * 1.36 if max_cnt > 0 else 10],
-                showgrid=True,
-                gridcolor="rgba(128,128,128,0.22)",
+                showgrid=False,
                 zeroline=False,
             ),
             yaxis=dict(
@@ -2431,12 +2431,16 @@ else:
 
     def render_top10_table(sub_df: pd.DataFrame, cats: list, mode: str, table_height: int | None = None):
         metric_col = "Qty Shortage (KRT)" if mode == "shortage" else "Qty Excess (KRT)"
+        df_kwargs = {"hide_index": True, "use_container_width": True}
+        if table_height is not None:
+            df_kwargs["height"] = table_height
+
         if sub_df.empty:
             empty_disp = pd.DataFrame(columns=[
-                "Group Name", "SKU Name", "Location", "Norm", "Stock",
+                "Kode Item", "SKU Name", "Location", "Norm", "Stock",
                 "Physical BP", "GIT Transfer", metric_col
             ])
-            st.dataframe(empty_disp, hide_index=True, use_container_width=True, height=table_height)
+            st.dataframe(empty_disp, **df_kwargs)
             st.caption(f"Top 0 baris • Peringkat berdasarkan {metric_col}")
             return
 
@@ -2454,7 +2458,7 @@ else:
         cand = cand[cand["_topQty"] > 0].sort_values("_topQty", ascending=False).head(10)
 
         disp = pd.DataFrame({
-            "Group Name": cand["Group Item"],
+            "Kode Item": cand["SKU_ID"],
             "SKU Name": cand["SKU_Desc"],
             "Location": cand["Destination"],
             "Norm": cand["Norm"].map(lambda x: f"{x:,.0f}"),
@@ -2464,7 +2468,7 @@ else:
             metric_col: cand["_topQty"].map(lambda x: f"{x:,.0f}"),
         })
         styled = style_bp_badge(disp, "Physical BP", cand["_color"])
-        st.dataframe(styled, hide_index=True, use_container_width=True, height=table_height)
+        st.dataframe(styled, **df_kwargs)
         st.caption(f"Top {len(disp)} baris • Peringkat berdasarkan {metric_col}")
 
 
@@ -2567,8 +2571,6 @@ else:
             else pd.DataFrame()
         )
 
-        # Baris 2: Saat mode Slideshow aktif, Trend BPR + BPR Color LDC + BPR Color Depo & Agen
-        # ditampilkan sejajar 3 kolom dalam 1 baris agar muat penuh 1 layar!
         if slideshow_mode:
             c_tr, c_ldc, c_depo = st.columns([1.55, 1.0, 1.0])
             with c_tr:
@@ -2956,111 +2958,3 @@ else:
                 idf_all = st.session_state.inter_df
                 cnt_same = int((idf_all["Tipe Wilayah"] == "Wilayah yang Sama").sum())
                 cnt_prov = int((idf_all["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
-
-                f_inter1, f_inter2 = st.columns([3.2, 1.8])
-                with f_inter1:
-                    st.success(
-                        f"**{len(idf_all):,} rekomendasi simulasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)."
-                    )
-                with f_inter2:
-                    tipe_filter = st.selectbox(
-                        "Filter Tipe Wilayah",
-                        options=["Semua Tipe Wilayah", "Wilayah yang Sama", "Beda Wilayah (1 Provinsi)"],
-                        label_visibility="collapsed",
-                    )
-
-                idf = (
-                    idf_all[idf_all["Tipe Wilayah"] == tipe_filter].copy()
-                    if tipe_filter != "Semua Tipe Wilayah"
-                    else idf_all
-                )
-
-                st.dataframe(
-                    format_interswitch_display_df(idf),
-                    hide_index=True,
-                    use_container_width=True,
-                    height=520,
-                )
-
-    # ==========================================================================
-    # VIEW 8: UNKNOWN DATA
-    # ==========================================================================
-    elif st.session_state.active_view == "Unknown Data":
-        known_loc = {"LDC", "Depo", "Agen", "LDC-PPI", "MT", "LDC-LP", "LDC-KP", "Plant"}
-        known_colors = {
-            "Black", "Green", "Yellow", "Red", "Blue",
-            "LightBrown", "Brown", "DarkGrey", "Tosca", "Moss", "Hijau Lumut"
-        }
-
-        reasons_list = []
-        for _, r in valid_df.iterrows():
-            reasons = []
-            if not r["SKU_ID"]:
-                reasons.append("SKU Code kosong")
-            if not r["SKU_Desc"]:
-                reasons.append("SKU Name kosong")
-            if not r["Group Item"]:
-                reasons.append("Group Item kosong")
-            if not r["Wilayah"]:
-                reasons.append("Wilayah kosong")
-            if not r["Location_Type"]:
-                reasons.append("Location Type kosong")
-            elif r["Location_Type"] not in known_loc:
-                reasons.append(f"Location Type tidak dikenal: {r['Location_Type']}")
-
-            clean_col = re.sub(r"\s+", "", str(r["Physical BP Color"] or ""))
-            if clean_col not in known_colors:
-                reasons.append(f"Physical BP Color tidak dikenal: {r['Physical BP Color']}")
-
-            if pd.isna(r["Norm_raw"]) or pd.isna(r["Stock_raw"]):
-                reasons.append("Norm/Stock bukan angka valid")
-
-            reasons_list.append("; ".join(reasons))
-
-        unk_df = valid_df.copy()
-        if not unk_df.empty:
-            unk_df["Reason"] = reasons_list
-            unk_df = unk_df[unk_df["Reason"] != ""].copy()
-        else:
-            unk_df["Reason"] = pd.Series(dtype=str)
-
-        with st.container(border=True):
-            uc1, uc2 = st.columns([4, 1])
-            with uc1:
-                st.markdown("**Unknown Data**")
-                st.caption(
-                    f"**{len(unk_df):,} baris perlu pemeriksaan.** Baris Norm = 0 dan Stock = 0 dikecualikan. Unit KRT dan PCS sama-sama valid dan bukan alasan Unknown Data."
-                )
-            with uc2:
-                st.download_button(
-                    "📥 Export to Excel",
-                    data=build_category_excel(unk_df),
-                    file_name="OT_Unknown_Data.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    type="primary",
-                    use_container_width=True,
-                    disabled=unk_df.empty,
-                )
-
-            if unk_df.empty:
-                disp_unk = pd.DataFrame(columns=[
-                    "SKU", "SKU Name", "Kelompok Item", "Group Item", "Norm (KRT)", "Stock (KRT)",
-                    "Physical BP", "GIT Transfer (KRT)", "Location Type", "Destination", "Reason"
-                ])
-                st.dataframe(disp_unk, hide_index=True, use_container_width=True, height=520)
-            else:
-                disp_unk = pd.DataFrame({
-                    "SKU": unk_df["SKU_ID"],
-                    "SKU Name": unk_df["SKU_Desc"],
-                    "Kelompok Item": unk_df["Kelompok Item"] if "Kelompok Item" in unk_df.columns else "",
-                    "Group Item": unk_df["Group Item"],
-                    "Norm (KRT)": unk_df["Norm"].map(lambda x: f"{x:,.0f}"),
-                    "Stock (KRT)": unk_df["Stock"].map(lambda x: f"{x:,.0f}"),
-                    "Physical BP": unk_df["_bp_pct"],
-                    "GIT Transfer (KRT)": unk_df["GIT Transfer"].map(lambda x: f"{x:,.0f}"),
-                    "Location Type": unk_df["Location_Type"],
-                    "Destination": unk_df["Destination"],
-                    "Reason": unk_df["Reason"],
-                })
-                styled_unk = style_bp_badge(disp_unk, "Physical BP", unk_df["_color"])
-                st.dataframe(styled_unk, hide_index=True, use_container_width=True, height=520)
