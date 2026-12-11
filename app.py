@@ -8,6 +8,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -23,7 +24,7 @@ SCHEMA_VERSION = "v8_interswitch_orig_stock"
 SHOW_STANDALONE_INTERSWITCH_MENU = False
 
 SLIDE_SEQUENCE = ["LDC", "DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
-SLIDE_INTERVAL_SEC = 10
+SLIDE_INTERVAL_SEC = 15
 
 st.set_page_config(
     page_title="OT Replenishment System - UPA",
@@ -148,7 +149,7 @@ st.markdown(
         border-radius: 8px;
         background: rgba(2, 132, 199, 0.14);
         border: 1px solid rgba(2, 132, 199, 0.45);
-        font-size: 0.88rem;
+        font-size: 0.9rem;
         font-weight: 600;
         margin-bottom: 10px;
     }
@@ -1030,7 +1031,7 @@ def build_category_excel(df_sub: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
-def build_trend_export_excel(df_trend_rows: pd.DataFrame, start_d: str, end_d: str) -> bytes:
+def build_trend_export_excel(df_trend_rows: pd.DataFrame) -> bytes:
     """Export Excel multi-tanggal tren BPR lengkap dengan styling."""
     out = pd.DataFrame({
         "Tanggal BPR": df_trend_rows["BPRDate"],
@@ -1424,6 +1425,8 @@ if "inter_df" not in st.session_state:
     st.session_state.inter_df = None
 if "cat_show_inter" not in st.session_state:
     st.session_state.cat_show_inter = False
+if "trend_export_payload" not in st.session_state:
+    st.session_state.trend_export_payload = None
 if "selected_bpr_date" not in st.session_state:
     st.session_state.selected_bpr_date = None
 if "ms_lokasi" not in st.session_state:
@@ -1450,6 +1453,8 @@ if "auto_slide_idx" not in st.session_state:
     st.session_state.auto_slide_idx = 0
 if "auto_slide_last_ts" not in st.session_state:
     st.session_state.auto_slide_last_ts = time.time()
+if "browser_fs_action" not in st.session_state:
+    st.session_state.browser_fs_action = None
 if "popup_trigger" not in st.session_state:
     st.session_state.popup_trigger = False
 if "popup_color" not in st.session_state:
@@ -1483,49 +1488,122 @@ if available_dates:
 else:
     st.session_state.selected_bpr_date = None
 
+is_exec_view = st.session_state.active_view == "Executive Summary"
+is_special_menu = st.session_state.active_view in ["Upload Data BPR", "Download Excel Tren BPR"]
+is_fullscreen_kiosk = is_exec_view and st.session_state.auto_slide_active
+
 # ==============================================================================
-# 7. SIDEBAR NAVIGASI (DENGAN LOGO OT BESAR)
+# 6B. OTOMATIS MODE FULL SCREEN (KIOSK / TV MODE) SAAT AUTO-SLIDE AKTIF
 # ==============================================================================
-with st.sidebar:
+if is_fullscreen_kiosk:
     st.markdown(
-        f"""
-        <div style="display:flex; align-items:center; gap:12px; margin-bottom:4px;">
-            <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:46px; width:auto; object-fit:contain; border-radius:7px; background:rgba(255,255,255,0.95); padding:2px 5px; box-shadow:0 1px 3px rgba(0,0,0,0.12);" />
-            <div>
-                <div style="font-size:1.08rem; font-weight:700; line-height:1.15; color:var(--text-color);">OT REPLENISHMENT</div>
-                <div style="font-size:0.76rem; opacity:0.8; color:var(--text-color);">UPA Inventory Intelligence</div>
-            </div>
-        </div>
+        """
+        <style>
+        [data-testid="stSidebar"],
+        [data-testid="collapsedControl"],
+        [data-testid="stSidebarCollapsedControl"],
+        [data-testid="stHeader"],
+        [data-testid="stToolbar"],
+        [data-testid="stDecoration"],
+        [data-testid="stStatusWidget"],
+        #MainMenu,
+        footer {
+            display: none !important;
+        }
+        .block-container {
+            padding-top: 1.1rem !important;
+            padding-bottom: 1rem !important;
+            padding-left: 1.8rem !important;
+            padding-right: 1.8rem !important;
+            max-width: 100% !important;
+        }
+        </style>
         """,
         unsafe_allow_html=True,
     )
-    st.divider()
 
-    selected_menu = st.radio(
-        "Navigasi Menu",
-        MENU_ITEMS,
-        index=MENU_ITEMS.index(st.session_state.active_view),
-        label_visibility="collapsed",
+if st.session_state.browser_fs_action == "enter":
+    st.session_state.browser_fs_action = None
+    components.html(
+        """
+        <script>
+        try {
+            const docEl = window.parent.document.documentElement;
+            if (docEl && !window.parent.document.fullscreenElement) {
+                if (docEl.requestFullscreen) {
+                    docEl.requestFullscreen().catch(() => {});
+                } else if (docEl.webkitRequestFullscreen) {
+                    docEl.webkitRequestFullscreen();
+                }
+            }
+        } catch (e) {}
+        </script>
+        """,
+        height=0,
+    )
+elif st.session_state.browser_fs_action == "exit":
+    st.session_state.browser_fs_action = None
+    components.html(
+        """
+        <script>
+        try {
+            if (window.parent.document.fullscreenElement) {
+                if (window.parent.document.exitFullscreen) {
+                    window.parent.document.exitFullscreen().catch(() => {});
+                } else if (window.parent.document.webkitExitFullscreen) {
+                    window.parent.document.webkitExitFullscreen();
+                }
+            }
+        } catch (e) {}
+        </script>
+        """,
+        height=0,
     )
 
-    if selected_menu != st.session_state.active_view:
-        st.session_state.active_view = selected_menu
-        st.session_state.popup_trigger = False
-        st.session_state.popup_dest = None
-        st.session_state.popup_show_inter = False
-        st.session_state.cat_show_inter = False
-        if selected_menu != "Executive Summary":
-            st.session_state.auto_slide_active = False
-        st.rerun()
+# ==============================================================================
+# 7. SIDEBAR NAVIGASI (TERSEMBUNYI OTOMATIS SAAT FULL-SCREEN AUTO-SLIDE)
+# ==============================================================================
+if not is_fullscreen_kiosk:
+    with st.sidebar:
+        st.markdown(
+            f"""
+            <div style="display:flex; align-items:center; gap:12px; margin-bottom:4px;">
+                <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:46px; width:auto; object-fit:contain; border-radius:7px; background:rgba(255,255,255,0.95); padding:2px 5px; box-shadow:0 1px 3px rgba(0,0,0,0.12);" />
+                <div>
+                    <div style="font-size:1.08rem; font-weight:700; line-height:1.15; color:var(--text-color);">OT REPLENISHMENT</div>
+                    <div style="font-size:0.76rem; opacity:0.8; color:var(--text-color);">UPA Inventory Intelligence</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.divider()
+
+        selected_menu = st.radio(
+            "Navigasi Menu",
+            MENU_ITEMS,
+            index=MENU_ITEMS.index(st.session_state.active_view),
+            label_visibility="collapsed",
+        )
+
+        if selected_menu != st.session_state.active_view:
+            st.session_state.active_view = selected_menu
+            st.session_state.popup_trigger = False
+            st.session_state.popup_dest = None
+            st.session_state.popup_show_inter = False
+            st.session_state.cat_show_inter = False
+            if selected_menu != "Executive Summary":
+                st.session_state.auto_slide_active = False
+            st.rerun()
 
 # ==============================================================================
-# 8. HEADER UTAMA + TOMBOL AUTO-SLIDE & RESET FILTER
+# 8. HEADER UTAMA + TOMBOL AUTO-SLIDE FULL SCREEN (15 DETIK) & RESET FILTER
 # ==============================================================================
-is_exec_view = st.session_state.active_view == "Executive Summary"
-is_special_menu = st.session_state.active_view in ["Upload Data BPR", "Download Excel Tren BPR"]
-
-if is_exec_view:
-    col_title, col_slide, col_reset = st.columns([4.2, 1.15, 0.95])
+if is_fullscreen_kiosk:
+    col_title, col_slide = st.columns([4.8, 1.3])
+    col_reset = None
+elif is_exec_view:
+    col_title, col_slide, col_reset = st.columns([4.2, 1.25, 0.95])
 else:
     col_title, col_reset = st.columns([5.2, 1.0])
     col_slide = None
@@ -1543,21 +1621,36 @@ with col_title:
 
 if col_slide is not None:
     with col_slide:
-        slide_btn_label = "⏹️ Stop Auto-Slide" if st.session_state.auto_slide_active else "▶️ Auto-Slide (10d)"
+        slide_btn_label = (
+            "⏹️ Exit Full Screen"
+            if st.session_state.auto_slide_active
+            else f"▶️ Auto-Slide ({SLIDE_INTERVAL_SEC}d)"
+        )
         if st.button(
             slide_btn_label,
             type="primary" if st.session_state.auto_slide_active else "secondary",
             use_container_width=True,
-            help="Putar otomatis LDC → DEPO UMUM → DEPO SPM → AGEN UMUM setiap 10 detik",
+            help=f"Mode Full Screen otomatis: LDC → DEPO UMUM → DEPO SPM → AGEN UMUM setiap {SLIDE_INTERVAL_SEC} detik",
         ):
             st.session_state.auto_slide_active = not st.session_state.auto_slide_active
-            st.session_state.auto_slide_idx = 0
-            st.session_state.auto_slide_last_ts = time.time()
+            if st.session_state.auto_slide_active:
+                st.session_state.auto_slide_idx = 0
+                st.session_state.auto_slide_last_ts = time.time()
+                st.session_state.browser_fs_action = "enter"
+                st.session_state.ms_lokasi = []
+                st.session_state.ms_wilayah = []
+                st.session_state.ms_depo = []
+                st.session_state.ms_kelompok = []
+                st.session_state.search_sku = ""
+            else:
+                st.session_state.browser_fs_action = "exit"
             st.rerun()
 
-with col_reset:
-    if not is_special_menu:
+if col_reset is not None and not is_special_menu:
+    with col_reset:
         if st.button("Reset Filter", use_container_width=True):
+            if st.session_state.auto_slide_active:
+                st.session_state.browser_fs_action = "exit"
             st.session_state.auto_slide_active = False
             st.session_state.popup_trigger = False
             st.session_state.popup_dest = None
@@ -1641,6 +1734,7 @@ if st.session_state.active_view == "Upload Data BPR":
                             st.session_state.selected_bpr_date = bpr_date_str
                             st.session_state.inter_df = None
                             st.session_state.cat_show_inter = False
+                            st.session_state.trend_export_payload = None
                             st.session_state.upload_feedback = (
                                 "success",
                                 f"File **`{uploaded_excel.name}`** ({len(clean_xl_df):,} baris, Sheet: `{sheet_xl}`) berhasil dikonversi menjadi **`{pq_name}`** dan **{save_status}**.",
@@ -1679,12 +1773,14 @@ if st.session_state.active_view == "Upload Data BPR":
             st.dataframe(cat_table, hide_index=True, use_container_width=True, height=340)
 
 # ==============================================================================
-# 10. MENU KHUSUS 2: DOWNLOAD EXCEL TREN BPR (7 FILTER + PREVIEW 10 BARIS)
+# 10. MENU KHUSUS 2: DOWNLOAD EXCEL TREN BPR (LAZY LOAD VIA SUBMIT & EXPORT)
 # ==============================================================================
 elif st.session_state.active_view == "Download Excel Tren BPR":
     with st.container(border=True):
         st.markdown("**Filter Export Tren BPR Multi-Tanggal**")
-        st.caption("Pilih rentang tanggal dan filter produk/lokasi. Preview menampilkan 10 baris pertama; tombol Export akan mengunduh seluruh hasil filter ke Excel.")
+        st.caption(
+            "Pilih rentang tanggal dan filter produk/lokasi, lalu klik **Submit & Export** untuk menarik data multi-tanggal dan menyiapkan file Excel."
+        )
 
         if drive_error_msg is not None:
             st.warning(f"Koneksi Google Drive belum memuat file: {drive_error_msg}")
@@ -1717,29 +1813,26 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                     key="tr_exp_sku",
                 )
 
-            selected_catalog = [
-                item for item in drive_catalog
-                if tr_start_date <= item["bpr_date"] <= tr_end_date
-            ]
-            selected_catalog = sorted(selected_catalog, key=lambda x: x["bpr_date"])
-
-            frames = []
-            for item in selected_catalog:
-                try:
-                    d_part, _, _ = load_bpr_file_by_id(
-                        item["id"], item["name"], item["modifiedTime"], _schema_v=SCHEMA_VERSION
-                    )
-                    d_part = ensure_bpr_schema(d_part)
-                    if not d_part.empty:
-                        frames.append(d_part)
-                except Exception:
-                    continue
-
-            range_df = pd.concat(frames, ignore_index=True) if frames else create_empty_bpr_df()
+            # Hanya muat 1 file referensi (End Date) untuk daftar pilihan dropdown cross-filter agar ringan
+            ref_meta = next(
+                (x for x in drive_catalog if x["bpr_date"] == tr_end_date),
+                drive_catalog[0],
+            )
+            try:
+                ref_df, _, _ = load_bpr_file_by_id(
+                    ref_meta["id"], ref_meta["name"], ref_meta["modifiedTime"], _schema_v=SCHEMA_VERSION
+                )
+                ref_df = ensure_bpr_schema(ref_df)
+            except Exception:
+                ref_df = create_empty_bpr_df()
 
             r2_c1, r2_c2, r2_c3, r2_c4 = st.columns(4)
 
-            wil_opts_tr = sorted([w for w in range_df["Wilayah"].unique() if str(w).strip() != ""]) if not range_df.empty else []
+            wil_opts_tr = (
+                sorted([w for w in ref_df["Wilayah"].unique() if str(w).strip() != ""])
+                if not ref_df.empty
+                else []
+            )
             with r2_c1:
                 tr_wilayah = st.multiselect(
                     "🗺️ Wilayah",
@@ -1747,9 +1840,13 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                     placeholder="Semua Wilayah",
                     key="tr_exp_wil",
                 )
-            sub_tr = range_df[range_df["Wilayah"].isin(tr_wilayah)] if (not range_df.empty and tr_wilayah) else range_df
+            sub_ref = ref_df[ref_df["Wilayah"].isin(tr_wilayah)] if (not ref_df.empty and tr_wilayah) else ref_df
 
-            depo_opts_tr = sorted([d for d in sub_tr["Destination"].unique() if str(d).strip() != ""]) if not sub_tr.empty else []
+            depo_opts_tr = (
+                sorted([d for d in sub_ref["Destination"].unique() if str(d).strip() != ""])
+                if not sub_ref.empty
+                else []
+            )
             with r2_c2:
                 tr_depo = st.multiselect(
                     "🏢 Depo",
@@ -1757,9 +1854,13 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                     placeholder="Semua Depo",
                     key="tr_exp_depo",
                 )
-            sub_tr = sub_tr[sub_tr["Destination"].isin(tr_depo)] if (not sub_tr.empty and tr_depo) else sub_tr
+            sub_ref = sub_ref[sub_ref["Destination"].isin(tr_depo)] if (not sub_ref.empty and tr_depo) else sub_ref
 
-            kel_opts_tr = sorted([k for k in sub_tr["Kelompok Item"].unique() if str(k).strip() != ""]) if not sub_tr.empty else []
+            kel_opts_tr = (
+                sorted([k for k in sub_ref["Kelompok Item"].unique() if str(k).strip() != ""])
+                if (not sub_ref.empty and "Kelompok Item" in sub_ref.columns)
+                else []
+            )
             with r2_c3:
                 tr_kelompok = st.multiselect(
                     "📦 Kelompok Item",
@@ -1767,9 +1868,17 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                     placeholder="Semua Kelompok Item",
                     key="tr_exp_kel",
                 )
-            sub_tr = sub_tr[sub_tr["Kelompok Item"].isin(tr_kelompok)] if (not sub_tr.empty and tr_kelompok) else sub_tr
+            sub_ref = (
+                sub_ref[sub_ref["Kelompok Item"].isin(tr_kelompok)]
+                if (not sub_ref.empty and tr_kelompok)
+                else sub_ref
+            )
 
-            grp_opts_tr = sorted([g for g in sub_tr["Group Item"].unique() if str(g).strip() != ""]) if not sub_tr.empty else []
+            grp_opts_tr = (
+                sorted([g for g in sub_ref["Group Item"].unique() if str(g).strip() != ""])
+                if not sub_ref.empty
+                else []
+            )
             with r2_c4:
                 tr_group = st.multiselect(
                     "🏷️ Group Item",
@@ -1777,48 +1886,123 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                     placeholder="Semua Group Item",
                     key="tr_exp_grp",
                 )
-            sub_tr = sub_tr[sub_tr["Group Item"].isin(tr_group)] if (not sub_tr.empty and tr_group) else sub_tr
 
-            if not sub_tr.empty and str(tr_sku_search or "").strip():
-                sub_tr = sub_tr[match_sku_search(sub_tr["SKU_ID"], tr_sku_search)].copy()
+            selected_catalog = [
+                item for item in drive_catalog
+                if tr_start_date <= item["bpr_date"] <= tr_end_date
+            ]
+            selected_catalog = sorted(selected_catalog, key=lambda x: x["bpr_date"])
 
-            export_trend_df = sub_tr[~sub_tr["_excluded"]].copy() if not sub_tr.empty else create_empty_bpr_df()
-
-            st.divider()
-            p_info, p_btn = st.columns([3.8, 1.2])
-            with p_info:
-                st.markdown(
-                    f"**Preview Data (10 Baris Pertama)** • Total hasil filter: **{len(export_trend_df):,} baris** dari **{len(selected_catalog)} hari** (`{tr_start_date}` s/d `{tr_end_date}`)"
+            act_c1, act_c2 = st.columns([3.8, 1.3])
+            with act_c1:
+                st.caption(
+                    f"Rentang dipilih: **`{tr_start_date}`** s/d **`{tr_end_date}`** (**{len(selected_catalog)} hari**). Data baru akan ditarik setelah tombol **Submit & Export** diklik."
                 )
-            with p_btn:
-                st.download_button(
-                    "📥 Download Excel Tren",
-                    data=build_trend_export_excel(export_trend_df, tr_start_date, tr_end_date) if not export_trend_df.empty else b"",
-                    file_name=f"OT_Trend_BPR_{tr_start_date}_sd_{tr_end_date}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            with act_c2:
+                submit_clicked = st.button(
+                    "🚀 Submit & Export",
                     type="primary",
                     use_container_width=True,
-                    disabled=export_trend_df.empty,
                 )
 
-            if export_trend_df.empty:
-                st.info("Tidak ada data yang cocok dengan kombinasi filter di atas.")
+            if submit_clicked:
+                with st.spinner(
+                    f"Menarik dan menyusun data tren {len(selected_catalog)} hari ({tr_start_date} s/d {tr_end_date})..."
+                ):
+                    frames = []
+                    for item in selected_catalog:
+                        try:
+                            d_part, _, _ = load_bpr_file_by_id(
+                                item["id"], item["name"], item["modifiedTime"], _schema_v=SCHEMA_VERSION
+                            )
+                            d_part = ensure_bpr_schema(d_part)
+                            if d_part.empty:
+                                continue
+
+                            if tr_wilayah:
+                                d_part = d_part[d_part["Wilayah"].isin(tr_wilayah)]
+                            if tr_depo:
+                                d_part = d_part[d_part["Destination"].isin(tr_depo)]
+                            if tr_kelompok:
+                                d_part = d_part[d_part["Kelompok Item"].isin(tr_kelompok)]
+                            if tr_group:
+                                d_part = d_part[d_part["Group Item"].isin(tr_group)]
+                            if str(tr_sku_search or "").strip():
+                                d_part = d_part[match_sku_search(d_part["SKU_ID"], tr_sku_search)]
+
+                            d_part = d_part[~d_part["_excluded"]]
+                            if not d_part.empty:
+                                frames.append(d_part)
+                        except Exception:
+                            continue
+
+                    export_trend_df = (
+                        pd.concat(frames, ignore_index=True) if frames else create_empty_bpr_df()
+                    )
+
+                    if export_trend_df.empty:
+                        st.session_state.trend_export_payload = {
+                            "empty": True,
+                            "start_d": tr_start_date,
+                            "end_d": tr_end_date,
+                            "days": len(selected_catalog),
+                        }
+                    else:
+                        preview_10 = export_trend_df.head(10).copy()
+                        disp_prev = pd.DataFrame({
+                            "Tanggal BPR": preview_10["BPRDate"],
+                            "SKU": preview_10["SKU_ID"],
+                            "SKU Name": preview_10["SKU_Desc"],
+                            "Kelompok Item": preview_10["Kelompok Item"],
+                            "Group Item": preview_10["Group Item"],
+                            "Wilayah": preview_10["Wilayah"],
+                            "Destination": preview_10["Destination"],
+                            "Norm (KRT)": preview_10["Norm"].map(lambda x: f"{x:,.0f}"),
+                            "Stock (KRT)": preview_10["Stock"].map(lambda x: f"{x:,.0f}"),
+                            "Physical BP": preview_10["_bp_pct"],
+                            "GIT Transfer": preview_10["GIT Transfer"].map(lambda x: f"{x:,.0f}"),
+                        })
+                        xlsx_bytes = build_trend_export_excel(export_trend_df)
+                        st.session_state.trend_export_payload = {
+                            "empty": False,
+                            "start_d": tr_start_date,
+                            "end_d": tr_end_date,
+                            "days": len(selected_catalog),
+                            "total_rows": len(export_trend_df),
+                            "preview_df": disp_prev,
+                            "preview_colors": preview_10["_color"].reset_index(drop=True),
+                            "xlsx_bytes": xlsx_bytes,
+                            "file_name": f"OT_Trend_BPR_{tr_start_date}_sd_{tr_end_date}.xlsx",
+                        }
+
+            # Tampilkan hasil hanya setelah Submit & Export pernah diklik
+            payload = st.session_state.trend_export_payload
+            if payload is None:
+                st.info("Klik tombol **Submit & Export** di atas untuk menarik data tren dan menampilkan preview 10 baris.")
+            elif payload.get("empty"):
+                st.warning(
+                    f"Tidak ditemukan data yang cocok pada rentang `{payload['start_d']}` s/d `{payload['end_d']}` dengan kombinasi filter tersebut."
+                )
             else:
-                preview_10 = export_trend_df.head(10).copy()
-                disp_prev = pd.DataFrame({
-                    "Tanggal BPR": preview_10["BPRDate"],
-                    "SKU": preview_10["SKU_ID"],
-                    "SKU Name": preview_10["SKU_Desc"],
-                    "Kelompok Item": preview_10["Kelompok Item"],
-                    "Group Item": preview_10["Group Item"],
-                    "Wilayah": preview_10["Wilayah"],
-                    "Destination": preview_10["Destination"],
-                    "Norm (KRT)": preview_10["Norm"].map(lambda x: f"{x:,.0f}"),
-                    "Stock (KRT)": preview_10["Stock"].map(lambda x: f"{x:,.0f}"),
-                    "Physical BP": preview_10["_bp_pct"],
-                    "GIT Transfer": preview_10["GIT Transfer"].map(lambda x: f"{x:,.0f}"),
-                })
-                styled_prev = style_bp_badge(disp_prev, "Physical BP", preview_10["_color"])
+                st.divider()
+                p_info, p_btn = st.columns([3.8, 1.3])
+                with p_info:
+                    st.success(
+                        f"Data siap diunduh! Total: **{payload['total_rows']:,} baris** dari **{payload['days']} hari** (`{payload['start_d']}` s/d `{payload['end_d']}`) • Menampilkan **Preview 10 Baris Pertama**:"
+                    )
+                with p_btn:
+                    st.download_button(
+                        "📥 Download File Excel",
+                        data=payload["xlsx_bytes"],
+                        file_name=payload["file_name"],
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary",
+                        use_container_width=True,
+                    )
+
+                styled_prev = style_bp_badge(
+                    payload["preview_df"], "Physical BP", payload["preview_colors"]
+                )
                 st.dataframe(styled_prev, hide_index=True, use_container_width=True)
 
 # ==============================================================================
@@ -1847,56 +2031,47 @@ else:
             raw_loaded_df = create_empty_bpr_df()
             st.error(f"Gagal memuat file `{active_meta['name']}`: {load_err}")
 
-    if is_exec_view and st.session_state.auto_slide_active:
+    if is_fullscreen_kiosk:
         curr_idx = st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)
         curr_slide_loc = SLIDE_SEQUENCE[curr_idx]
+        effective_lokasi = [curr_slide_loc]
         st.markdown(
-            f"<div class='slide-banner'>🔄 Mode Auto-Slide Aktif ({SLIDE_INTERVAL_SEC} detik): Menampilkan <b>{curr_slide_loc}</b> ({curr_idx + 1} / {len(SLIDE_SEQUENCE)})</div>",
+            f"<div class='slide-banner'>🖥️ Full Screen Auto-Slide ({SLIDE_INTERVAL_SEC} detik): Menampilkan <b>{curr_slide_loc}</b> ({curr_idx + 1} / {len(SLIDE_SEQUENCE)})</div>",
             unsafe_allow_html=True,
         )
+    else:
+        with st.container(border=True):
+            f_col1, f_col2, f_col3, f_col4 = st.columns([1.05, 1.35, 1.25, 1.35])
 
-    with st.container(border=True):
-        f_col1, f_col2, f_col3, f_col4 = st.columns([1.05, 1.35, 1.25, 1.35])
+            with f_col1:
+                if available_dates:
+                    curr_date_idx = available_dates.index(st.session_state.selected_bpr_date)
+                    chosen_date = st.selectbox(
+                        "📅 Tanggal Analisis",
+                        options=available_dates,
+                        index=curr_date_idx,
+                    )
+                    if chosen_date != st.session_state.selected_bpr_date:
+                        st.session_state.selected_bpr_date = chosen_date
+                        st.session_state.inter_df = None
+                        st.session_state.cat_show_inter = False
+                        st.rerun()
+                else:
+                    st.selectbox(
+                        "📅 Tanggal Analisis",
+                        options=["Belum ada file"],
+                        disabled=True,
+                    )
 
-        with f_col1:
-            if available_dates:
-                curr_date_idx = available_dates.index(st.session_state.selected_bpr_date)
-                chosen_date = st.selectbox(
-                    "📅 Tanggal Analisis",
-                    options=available_dates,
-                    index=curr_date_idx,
-                )
-                if chosen_date != st.session_state.selected_bpr_date:
-                    st.session_state.selected_bpr_date = chosen_date
-                    st.session_state.inter_df = None
-                    st.session_state.cat_show_inter = False
-                    st.rerun()
-            else:
-                st.selectbox(
-                    "📅 Tanggal Analisis",
-                    options=["Belum ada file"],
-                    disabled=True,
-                )
+            extra_locs = (
+                sorted(set(raw_loaded_df["_loc_group"].unique()) - set(LOC_GROUP_OPTIONS))
+                if (not raw_loaded_df.empty and "_loc_group" in raw_loaded_df.columns)
+                else []
+            )
+            all_loc_opts = LOC_GROUP_OPTIONS + extra_locs
+            st.session_state.ms_lokasi = [x for x in st.session_state.ms_lokasi if x in all_loc_opts]
 
-        extra_locs = (
-            sorted(set(raw_loaded_df["_loc_group"].unique()) - set(LOC_GROUP_OPTIONS))
-            if (not raw_loaded_df.empty and "_loc_group" in raw_loaded_df.columns)
-            else []
-        )
-        all_loc_opts = LOC_GROUP_OPTIONS + extra_locs
-        st.session_state.ms_lokasi = [x for x in st.session_state.ms_lokasi if x in all_loc_opts]
-
-        with f_col2:
-            if is_exec_view and st.session_state.auto_slide_active:
-                curr_slide_loc = SLIDE_SEQUENCE[st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)]
-                st.multiselect(
-                    "📍 Lokasi (Auto-Slide)",
-                    options=all_loc_opts,
-                    default=[curr_slide_loc] if curr_slide_loc in all_loc_opts else [],
-                    disabled=True,
-                )
-                effective_lokasi = [curr_slide_loc]
-            else:
+            with f_col2:
                 st.multiselect(
                     "📍 Lokasi (Multi-Select)",
                     options=all_loc_opts,
@@ -1905,99 +2080,99 @@ else:
                 )
                 effective_lokasi = st.session_state.ms_lokasi
 
-        df_step1 = (
-            raw_loaded_df[raw_loaded_df["_loc_group"].isin(effective_lokasi)]
-            if (not raw_loaded_df.empty and effective_lokasi)
-            else raw_loaded_df
-        )
-        wilayah_opts = (
-            sorted([w for w in df_step1["Wilayah"].unique() if str(w).strip() != ""])
-            if not df_step1.empty
-            else []
-        )
-        st.session_state.ms_wilayah = [w for w in st.session_state.ms_wilayah if w in wilayah_opts]
+            df_step1 = (
+                raw_loaded_df[raw_loaded_df["_loc_group"].isin(effective_lokasi)]
+                if (not raw_loaded_df.empty and effective_lokasi)
+                else raw_loaded_df
+            )
+            wilayah_opts = (
+                sorted([w for w in df_step1["Wilayah"].unique() if str(w).strip() != ""])
+                if not df_step1.empty
+                else []
+            )
+            st.session_state.ms_wilayah = [w for w in st.session_state.ms_wilayah if w in wilayah_opts]
 
-        with f_col3:
-            st.multiselect(
-                "🗺️ Wilayah",
-                options=wilayah_opts,
-                key="ms_wilayah",
-                placeholder="Semua Wilayah",
-            )
+            with f_col3:
+                st.multiselect(
+                    "🗺️ Wilayah",
+                    options=wilayah_opts,
+                    key="ms_wilayah",
+                    placeholder="Semua Wilayah",
+                )
 
-        df_step2 = (
-            df_step1[df_step1["Wilayah"].isin(st.session_state.ms_wilayah)]
-            if (not df_step1.empty and st.session_state.ms_wilayah)
-            else df_step1
-        )
-        depo_opts = (
-            sorted([d for d in df_step2["Destination"].unique() if str(d).strip() != ""])
-            if not df_step2.empty
-            else []
-        )
-        st.session_state.ms_depo = [d for d in st.session_state.ms_depo if d in depo_opts]
+            df_step2 = (
+                df_step1[df_step1["Wilayah"].isin(st.session_state.ms_wilayah)]
+                if (not df_step1.empty and st.session_state.ms_wilayah)
+                else df_step1
+            )
+            depo_opts = (
+                sorted([d for d in df_step2["Destination"].unique() if str(d).strip() != ""])
+                if not df_step2.empty
+                else []
+            )
+            st.session_state.ms_depo = [d for d in st.session_state.ms_depo if d in depo_opts]
 
-        with f_col4:
-            st.multiselect(
-                "🏢 Depo / Destination",
-                options=depo_opts,
-                key="ms_depo",
-                placeholder="Semua Depo",
-            )
+            with f_col4:
+                st.multiselect(
+                    "🏢 Depo / Destination",
+                    options=depo_opts,
+                    key="ms_depo",
+                    placeholder="Semua Depo",
+                )
 
-        df_step3 = (
-            df_step2[df_step2["Destination"].isin(st.session_state.ms_depo)]
-            if (not df_step2.empty and st.session_state.ms_depo)
-            else df_step2
-        )
-        df_for_kelompok = (
-            df_step3[match_sku_search(df_step3["SKU_ID"], st.session_state.search_sku)]
-            if (not df_step3.empty and str(st.session_state.search_sku).strip())
-            else df_step3
-        )
-        kelompok_opts = (
-            sorted([k for k in df_for_kelompok["Kelompok Item"].unique() if str(k).strip() != ""])
-            if (not df_for_kelompok.empty and "Kelompok Item" in df_for_kelompok.columns)
-            else []
-        )
-        st.session_state.ms_kelompok = [k for k in st.session_state.ms_kelompok if k in kelompok_opts]
+            df_step3 = (
+                df_step2[df_step2["Destination"].isin(st.session_state.ms_depo)]
+                if (not df_step2.empty and st.session_state.ms_depo)
+                else df_step2
+            )
+            df_for_kelompok = (
+                df_step3[match_sku_search(df_step3["SKU_ID"], st.session_state.search_sku)]
+                if (not df_step3.empty and str(st.session_state.search_sku).strip())
+                else df_step3
+            )
+            kelompok_opts = (
+                sorted([k for k in df_for_kelompok["Kelompok Item"].unique() if str(k).strip() != ""])
+                if (not df_for_kelompok.empty and "Kelompok Item" in df_for_kelompok.columns)
+                else []
+            )
+            st.session_state.ms_kelompok = [k for k in st.session_state.ms_kelompok if k in kelompok_opts]
 
-        f2_col1, f2_col2 = st.columns([2.5, 2.5])
-        with f2_col1:
-            st.multiselect(
-                "📦 Kelompok Item (Multi-Select)",
-                options=kelompok_opts,
-                key="ms_kelompok",
-                placeholder="Semua Kelompok Item",
-            )
-        with f2_col2:
-            st.text_input(
-                "🔍 Kode Item (SKU_ID)",
-                key="search_sku",
-                placeholder="Cari Kode Item / SKU_ID (pisahkan koma jika >1)...",
-            )
+            f2_col1, f2_col2 = st.columns([2.5, 2.5])
+            with f2_col1:
+                st.multiselect(
+                    "📦 Kelompok Item (Multi-Select)",
+                    options=kelompok_opts,
+                    key="ms_kelompok",
+                    placeholder="Semua Kelompok Item",
+                )
+            with f2_col2:
+                st.text_input(
+                    "🔍 Kode Item (SKU_ID)",
+                    key="search_sku",
+                    placeholder="Cari Kode Item / SKU_ID (pisahkan koma jika >1)...",
+                )
 
-        if drive_error_msg is not None:
-            st.warning(
-                f"Koneksi Google Drive belum memuat file ({drive_error_msg}). Tampilan dalam mode kosong (*blank*)."
-            )
-        elif active_meta is None:
-            st.info(
-                "Belum ada file Parquet BPR di Google Drive Source Folder. Silakan buka menu **Upload Data BPR** di sidebar untuk mengunggah file Excel."
-            )
-        else:
-            loc_txt = ", ".join(effective_lokasi) if effective_lokasi else "Semua Lokasi"
-            st.info(
-                f"Menampilkan Tanggal Analisis **`{active_meta['bpr_date']}`** • Sumber: **`{active_meta['name']}`** ({len(raw_loaded_df):,} baris, Sheet: `{sheet_name}`) • Filter Lokasi: **`{loc_txt}`**."
-            )
+            if drive_error_msg is not None:
+                st.warning(
+                    f"Koneksi Google Drive belum memuat file ({drive_error_msg}). Tampilan dalam mode kosong (*blank*)."
+                )
+            elif active_meta is None:
+                st.info(
+                    "Belum ada file Parquet BPR di Google Drive Source Folder. Silakan buka menu **Upload Data BPR** di sidebar untuk mengunggah file Excel."
+                )
+            else:
+                loc_txt = ", ".join(effective_lokasi) if effective_lokasi else "Semua Lokasi"
+                st.info(
+                    f"Menampilkan Tanggal Analisis **`{active_meta['bpr_date']}`** • Sumber: **`{active_meta['name']}`** ({len(raw_loaded_df):,} baris, Sheet: `{sheet_name}`) • Filter Lokasi: **`{loc_txt}`**."
+                )
 
     df = apply_all_cross_filters(
         raw_loaded_df,
         effective_lokasi,
-        st.session_state.ms_wilayah,
-        st.session_state.ms_depo,
-        st.session_state.ms_kelompok,
-        st.session_state.search_sku,
+        [] if is_fullscreen_kiosk else st.session_state.ms_wilayah,
+        [] if is_fullscreen_kiosk else st.session_state.ms_depo,
+        [] if is_fullscreen_kiosk else st.session_state.ms_kelompok,
+        "" if is_fullscreen_kiosk else st.session_state.search_sku,
     )
     valid_df = df[~df["_excluded"]].copy() if not df.empty else create_empty_bpr_df()
 
@@ -2354,10 +2529,10 @@ else:
                 st.session_state.selected_bpr_date,
                 st.session_state.trend_period,
                 effective_lokasi,
-                st.session_state.ms_wilayah,
-                st.session_state.ms_depo,
-                st.session_state.ms_kelompok,
-                st.session_state.search_sku,
+                [] if is_fullscreen_kiosk else st.session_state.ms_wilayah,
+                [] if is_fullscreen_kiosk else st.session_state.ms_depo,
+                [] if is_fullscreen_kiosk else st.session_state.ms_kelompok,
+                "" if is_fullscreen_kiosk else st.session_state.search_sku,
             )
             if drive_catalog and st.session_state.selected_bpr_date
             else pd.DataFrame()
@@ -2400,7 +2575,7 @@ else:
                 st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
                 render_top10_table(depo_agen_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
 
-        # Auto-Slide Timer (10 detik): LDC -> DEPO UMUM -> DEPO SPM -> AGEN UMUM
+        # Auto-Slide Timer (15 detik): LDC -> DEPO UMUM -> DEPO SPM -> AGEN UMUM
         if st.session_state.auto_slide_active and not popup_is_showing:
             if hasattr(st, "fragment"):
                 @st.fragment(run_every=SLIDE_INTERVAL_SEC)
