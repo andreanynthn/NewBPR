@@ -1192,7 +1192,7 @@ def generate_gemini_summary_text(prompt_text: str) -> str:
 
     client = genai.Client(api_key=api_key)
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=prompt_text,
     )
     res_txt = str(getattr(response, "text", "") or "").strip()
