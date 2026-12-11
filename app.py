@@ -1018,7 +1018,6 @@ def build_ai_executive_prompt(
     avail_l = (stock_l / norm_l * 100.0) if norm_l > 0 else 0.0
     avail_d = (stock_d / norm_d * 100.0) if norm_d > 0 else 0.0
 
-    # 1. Ringkasan Tren
     trend_lines = []
     if not trend_df.empty:
         first_r = trend_df.iloc[0]
@@ -1029,18 +1028,17 @@ def build_ai_executive_prompt(
             f"- Periode {trend_period}: {first_r['Tanggal']} s/d {last_r['Tanggal']} ({len(trend_df)} hari data)"
         )
         trend_lines.append(
-            f"- Availability: {first_r['Availability']:.1f}% -> {last_r['Availability']:.1f}% "
+            f"- Availability: {first_r['Availability']:.1f}% → {last_r['Availability']:.1f}% "
             f"(Delta: {last_r['Availability'] - first_r['Availability']:+.1f}%)"
         )
         trend_lines.append(
-            f"- Proporsi Black (Stockout): {first_r['pct_Black']:.1f}% -> {last_r['pct_Black']:.1f}% | "
-            f"Green (Near Stockout): {first_r['pct_Green']:.1f}% -> {last_r['pct_Green']:.1f}% | "
-            f"Excess (LightBrown+Brown+DarkGrey): {first_exc:.1f}% -> {last_exc:.1f}%"
+            f"- Proporsi Black (Stockout): {first_r['pct_Black']:.1f}% → {last_r['pct_Black']:.1f}% | "
+            f"Green (Near Stockout): {first_r['pct_Green']:.1f}% → {last_r['pct_Green']:.1f}% | "
+            f"Excess (LightBrown+Brown+DarkGrey): {first_exc:.1f}% → {last_exc:.1f}%"
         )
     else:
         trend_lines.append("- Data tren historis belum tersedia.")
 
-    # 2. Ringkasan Komposisi Warna BPR
     def _summarize_colors(sub: pd.DataFrame, label: str) -> str:
         if sub.empty:
             return f"- {label}: Tidak ada data pada filter ini."
@@ -1060,7 +1058,6 @@ def build_ai_executive_prompt(
             f"Excess {cnt_ex:,} ({cnt_ex/tot*100:.1f}%), Undefined/Tosca {cnt_to:,}, Discontinuing/[PO] {cnt_po:,}"
         )
 
-    # 3. Top 5 Shortage & Excess
     def _top5_lines(sub: pd.DataFrame, cats: list, mode: str) -> str:
         if sub.empty:
             return "  (Kosong)"
@@ -1087,7 +1084,6 @@ def build_ai_executive_prompt(
             )
         return "\n".join(out_l)
 
-    # 4. Ringkasan Peluang Interswitch sesuai filter aktif
     inter_summary_lines = []
     try:
         all_inter = run_interswitch_2tier(raw_full_df)
@@ -1118,12 +1114,12 @@ def build_ai_executive_prompt(
                 diff_w = int((inter_sub["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
                 inter_summary_lines.append(
                     f"- Total Peluang Interswitch Terfilter: {tot_rec:,} rute ({tot_krt:,.0f} KRT) "
-                    f"-> {same_w:,} rute Wilayah yang Sama, {diff_w:,} rute Beda Wilayah (1 Provinsi)."
+                    f"→ {same_w:,} rute Wilayah yang Sama, {diff_w:,} rute Beda Wilayah (1 Provinsi)."
                 )
                 top_inter = inter_sub.sort_values("Suggest Interswitch", ascending=False).head(3)
                 for _, ir in top_inter.iterrows():
                     inter_summary_lines.append(
-                        f"  * [{ir['SKU']}] {ir['SKU Name']}: {ir['Depo Pengirim']} -> {ir['Depo Tujuan']} "
+                        f"  * [{ir['SKU']}] {ir['SKU Name']}: {ir['Depo Pengirim']} → {ir['Depo Tujuan']} "
                         f"({ir['Suggest Interswitch']:,.0f} KRT | {ir['Tipe Wilayah']})"
                     )
             else:
@@ -1169,7 +1165,7 @@ Depo & Agen:
 {chr(10).join(inter_summary_lines)}
 
 INSTRUKSI OUTPUT:
-Tulis dalam Bahasa Indonesia profesional yang lugas, langsung ke poin tanpa basa-basi pembuka, dalam tepat 4 bullet point terstruktur:
+Tulis dalam Bahasa Indonesia profesional yang lugas, langsung ke poin tanpa basa-basi pembuka, dalam tepat 4 poin bernomor terstruktur:
 1. **Kondisi Kesehatan Stok & Availability:** Soroti tingkat Availability dan proporsi Black/Green vs Excess pada scope filter aktif.
 2. **Arah Tren & Perubahan Risiko:** Jelaskan pergerakan tren dibanding awal periode (membaik atau memburuk pada titik kritis).
 3. **Prioritas Penanganan Shortage & GIT:** Sebutkan kode SKU, nama produk, dan lokasi spesifik dengan gap terbesar, bedakan mana yang sudah ter-cover GIT besar dan mana yang GIT-nya masih 0/minim sehingga butuh replenishment segera.
@@ -2518,7 +2514,6 @@ else:
                         )
                     )
 
-                # Tanpa legend atas agar tidak redundan dan area batang lebih luas
                 fig_stack.update_layout(
                     barmode="stack",
                     showlegend=False,
@@ -2916,8 +2911,13 @@ else:
                     if curr_ai.get("error"):
                         st.error(f"Gagal menghasilkan AI Summary: {curr_ai['error']}")
                     elif curr_ai.get("text"):
+                        safe_ai_md = (
+                            curr_ai["text"]
+                            .replace("->", "→")
+                            .replace("<-", "←")
+                        )
                         st.markdown(
-                            f"<div class='ai-insight-box'>{curr_ai['text']}</div>",
+                            f"<div class='ai-insight-box'>\n\n{safe_ai_md}\n\n</div>",
                             unsafe_allow_html=True,
                         )
                         st.caption(f"Dihasilkan oleh Gemini pada pukul {curr_ai['ts']} • Otomatis reset jika filter diubah.")
