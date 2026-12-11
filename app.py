@@ -22,6 +22,8 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+SCHEMA_VERSION = "v3_loc_group"
+
 COLORS = {
     "Black": "#000000",
     "Green": "#00FF00",
@@ -335,7 +337,7 @@ def upload_parquet_to_drive(folder_id: str, filename: str, parquet_bytes: bytes)
 
 
 @st.cache_data(ttl=3600, show_spinner="Memeriksa daftar file Parquet BPR di Google Drive...")
-def list_bpr_parquet_catalog(folder_id: str) -> list:
+def list_bpr_parquet_catalog(folder_id: str, _schema_v: str = SCHEMA_VERSION) -> list:
     """Mengambil daftar file Parquet di Drive dan mengurutkannya berdasarkan tanggal pada NAMA FILE (DESC)."""
     service = get_drive_service()
     query = f"'{folder_id}' in parents and trashed = false"
@@ -378,7 +380,7 @@ def list_bpr_parquet_catalog(folder_id: str) -> list:
 
 
 @st.cache_data(ttl=3600, show_spinner="Memuat data BPR...")
-def load_bpr_file_by_id(file_id: str, fname: str, mod_time: str):
+def load_bpr_file_by_id(file_id: str, fname: str, mod_time: str, _schema_v: str = SCHEMA_VERSION):
     """Mengunduh dan mem-parsing satu file BPR spesifik dari Google Drive."""
     service = get_drive_service()
     request = service.files().get_media(fileId=file_id)
@@ -406,10 +408,20 @@ def load_bpr_file_by_id(file_id: str, fname: str, mod_time: str):
     return df, sheet_used, mod_time_str
 
 
+def ensure_bpr_schema(df_in: pd.DataFrame) -> pd.DataFrame:
+    """Pengaman otomatis jika DataFrame dari cache belum memiliki kolom aturan bisnis terbaru."""
+    if df_in.empty:
+        return create_empty_bpr_df()
+    if "_loc_group" not in df_in.columns or "_color" not in df_in.columns or "_excluded" not in df_in.columns:
+        return apply_business_rules(df_in.copy())
+    return df_in
+
+
 def apply_location_cross_filters(
     df_in: pd.DataFrame, sel_lokasi: list, sel_wilayah: list, sel_depo: list
 ) -> pd.DataFrame:
     """Menerapkan multi-select Lokasi, Wilayah, dan Depo ke DataFrame."""
+    df_in = ensure_bpr_schema(df_in)
     if df_in.empty:
         return df_in
     sub = df_in
@@ -432,7 +444,10 @@ def build_7day_trend_df(
     rows = []
     for item in eligible_asc:
         try:
-            day_df, _, _ = load_bpr_file_by_id(item["id"], item["name"], item["modifiedTime"])
+            day_df, _, _ = load_bpr_file_by_id(
+                item["id"], item["name"], item["modifiedTime"], _schema_v=SCHEMA_VERSION
+            )
+            day_df = ensure_bpr_schema(day_df)
             if day_df.empty:
                 continue
 
@@ -460,6 +475,11 @@ def apply_business_rules(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return create_empty_bpr_df()
 
+    if "Norm_raw" not in df.columns:
+        df["Norm_raw"] = to_number_or_nan(df["Norm"])
+    if "Stock_raw" not in df.columns:
+        df["Stock_raw"] = to_number_or_nan(df["Stock"])
+
     df["_excluded"] = (df["Norm_raw"] == 0) & (df["Stock_raw"] == 0)
 
     is_po = df["SKU_Desc"].str.contains(r"\[PO\]", case=False, regex=True, na=False)
@@ -470,15 +490,6 @@ def apply_business_rules(df: pd.DataFrame) -> pd.DataFrame:
     lt_upper = df["Location_Type"].str.upper().str.strip()
     wil_upper = df["Wilayah"].str.upper().str.strip()
 
-    # 8 Aturan Pembagian Lokasi:
-    # 1. LDC & LDC-KP (serta LDC-LP) -> LDC
-    # 2. LDC-PPI -> LDC PPI
-    # 3. DEPO & wilayah mengandung "90" -> DEPO SPM
-    # 4. DEPO & wilayah MOR-MOR -> MOR
-    # 5. DEPO & wilayah EPPI01-Ecommerce PPI -> PPI
-    # 6. Sisa location DEPO -> DEPO UMUM
-    # 7. MT -> IA
-    # 8. AGEN -> AGEN UMUM
     c1_ldc = lt_upper.isin(["LDC", "LDC-KP", "LDC-LP"])
     c2_ldc_ppi = lt_upper == "LDC-PPI"
     c3_depo_spm = (lt_upper == "DEPO") & wil_upper.str.contains("90", regex=False, na=False)
@@ -886,7 +897,7 @@ drive_catalog = []
 drive_error_msg = None
 try:
     folder_id = extract_folder_id(st.secrets["BPR_SOURCE_FOLDER_ID"])
-    drive_catalog = list_bpr_parquet_catalog(folder_id)
+    drive_catalog = list_bpr_parquet_catalog(folder_id, _schema_v=SCHEMA_VERSION)
 except Exception as e:
     drive_error_msg = str(e)
 
@@ -1014,8 +1025,9 @@ with st.container(border=True):
         )
         try:
             raw_loaded_df, sheet_name, _ = load_bpr_file_by_id(
-                active_meta["id"], active_meta["name"], active_meta["modifiedTime"]
+                active_meta["id"], active_meta["name"], active_meta["modifiedTime"], _schema_v=SCHEMA_VERSION
             )
+            raw_loaded_df = ensure_bpr_schema(raw_loaded_df)
         except Exception as load_err:
             raw_loaded_df = create_empty_bpr_df()
             st.error(f"Gagal memuat file `{active_meta['name']}`: {load_err}")
@@ -1047,7 +1059,7 @@ with st.container(border=True):
     # Susun opsi Lokasi (8 kategori utama + LAINNYA jika ada di data)
     extra_locs = (
         sorted(set(raw_loaded_df["_loc_group"].unique()) - set(LOC_GROUP_OPTIONS))
-        if not raw_loaded_df.empty
+        if (not raw_loaded_df.empty and "_loc_group" in raw_loaded_df.columns)
         else []
     )
     all_loc_opts = LOC_GROUP_OPTIONS + extra_locs
