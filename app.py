@@ -18,13 +18,13 @@ from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 # 1. KONFIGURASI GLOBAL, SAKLAR MENU, LOGO & PALET WARNA
 # ==============================================================================
 OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
-SCHEMA_VERSION = "v8_interswitch_orig_stock"
+SCHEMA_VERSION = "v9_slideshow_side_by_side"
 
 # Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
 SHOW_STANDALONE_INTERSWITCH_MENU = False
 
-SLIDE_SEQUENCE = ["LDC", "DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
-SLIDE_INTERVAL_SEC = 15
+SLIDE_SEQUENCE = ["ALL", "LDC", "DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
+SLIDE_INTERVAL_SEC = 20
 
 st.set_page_config(
     page_title="OT Replenishment System - UPA",
@@ -145,13 +145,13 @@ st.markdown(
         display: inline-block;
     }
     .slide-banner {
-        padding: 8px 14px;
+        padding: 7px 14px;
         border-radius: 8px;
         background: rgba(2, 132, 199, 0.14);
         border: 1px solid rgba(2, 132, 199, 0.45);
         font-size: 0.9rem;
         font-weight: 600;
-        margin-bottom: 10px;
+        margin-bottom: 8px;
     }
 
     /* Warna Dinamis Availability Stok sesuai Range Warna BPR (Kontras Optimal Light & Dark) */
@@ -217,16 +217,24 @@ def render_page_header_with_logo(title_text: str, subtitle_text: str):
     """Menampilkan logo OT ukuran besar di setiap header menu."""
     st.markdown(
         f"""
-        <div style="display:flex; align-items:center; gap:16px; margin-bottom:4px;">
-            <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:62px; width:auto; object-fit:contain; border-radius:8px; background:rgba(255,255,255,0.95); padding:2px 6px; box-shadow:0 1px 4px rgba(0,0,0,0.12);" />
+        <div style="display:flex; align-items:center; gap:16px; margin-bottom:2px;">
+            <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:60px; width:auto; object-fit:contain; border-radius:8px; background:rgba(255,255,255,0.95); padding:2px 6px; box-shadow:0 1px 4px rgba(0,0,0,0.12);" />
             <div>
-                <div style="font-size:1.85rem; font-weight:700; line-height:1.18; color:var(--text-color);">{title_text}</div>
-                <div style="font-size:0.88rem; opacity:0.82; color:var(--text-color); margin-top:2px;">{subtitle_text}</div>
+                <div style="font-size:1.82rem; font-weight:700; line-height:1.15; color:var(--text-color);">{title_text}</div>
+                <div style="font-size:0.86rem; opacity:0.82; color:var(--text-color); margin-top:2px;">{subtitle_text}</div>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
+
+
+def trigger_app_rerun():
+    """Memicu full-app rerun meskipun dipanggil dari dalam fragment."""
+    try:
+        st.rerun(scope="app")
+    except TypeError:
+        st.rerun()
 
 
 # ==============================================================================
@@ -670,6 +678,7 @@ def apply_all_cross_filters(
     return sub
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
 def build_trend_df(
     catalog: list,
     target_date: str,
@@ -679,8 +688,9 @@ def build_trend_df(
     sel_depo: list,
     sel_kelompok: list,
     sku_query: str,
+    _schema_v: str = SCHEMA_VERSION,
 ) -> pd.DataFrame:
-    """Menyusun data tren 7 Hari atau 30 Hari (Month to Date) sesuai seluruh filter aktif."""
+    """Menyusun data tren 7 Hari atau 30 Hari (Month to Date) sesuai seluruh filter aktif (ter-cache)."""
     if period_choice == "30 Hari (MTD)":
         month_prefix = target_date[:7]
         eligible = [
@@ -1451,8 +1461,8 @@ if "auto_slide_active" not in st.session_state:
     st.session_state.auto_slide_active = False
 if "auto_slide_idx" not in st.session_state:
     st.session_state.auto_slide_idx = 0
-if "auto_slide_last_ts" not in st.session_state:
-    st.session_state.auto_slide_last_ts = time.time()
+if "auto_slide_just_started" not in st.session_state:
+    st.session_state.auto_slide_just_started = False
 if "browser_fs_action" not in st.session_state:
     st.session_state.browser_fs_action = None
 if "popup_trigger" not in st.session_state:
@@ -1511,10 +1521,10 @@ if is_fullscreen_kiosk:
             display: none !important;
         }
         .block-container {
-            padding-top: 1.1rem !important;
-            padding-bottom: 1rem !important;
-            padding-left: 1.8rem !important;
-            padding-right: 1.8rem !important;
+            padding-top: 0.85rem !important;
+            padding-bottom: 0.75rem !important;
+            padding-left: 1.5rem !important;
+            padding-right: 1.5rem !important;
             max-width: 100% !important;
         }
         </style>
@@ -1597,7 +1607,7 @@ if not is_fullscreen_kiosk:
             st.rerun()
 
 # ==============================================================================
-# 8. HEADER UTAMA + TOMBOL AUTO-SLIDE FULL SCREEN (15 DETIK) & RESET FILTER
+# 8. HEADER UTAMA + TOMBOL AUTO-SLIDE FULL SCREEN & RESET FILTER
 # ==============================================================================
 if is_fullscreen_kiosk:
     col_title, col_slide = st.columns([4.8, 1.3])
@@ -1621,21 +1631,17 @@ with col_title:
 
 if col_slide is not None:
     with col_slide:
-        slide_btn_label = (
-            "⏹️ Exit Full Screen"
-            if st.session_state.auto_slide_active
-            else f"▶️ Auto-Slide ({SLIDE_INTERVAL_SEC}d)"
-        )
+        slide_btn_label = "⏹️ Exit Full Screen" if st.session_state.auto_slide_active else "▶️ Auto-Slide"
         if st.button(
             slide_btn_label,
             type="primary" if st.session_state.auto_slide_active else "secondary",
             use_container_width=True,
-            help=f"Mode Full Screen otomatis: LDC → DEPO UMUM → DEPO SPM → AGEN UMUM setiap {SLIDE_INTERVAL_SEC} detik",
+            help="Mode Full Screen otomatis: ALL → LDC → DEPO UMUM → DEPO SPM → AGEN UMUM",
         ):
             st.session_state.auto_slide_active = not st.session_state.auto_slide_active
             if st.session_state.auto_slide_active:
                 st.session_state.auto_slide_idx = 0
-                st.session_state.auto_slide_last_ts = time.time()
+                st.session_state.auto_slide_just_started = True
                 st.session_state.browser_fs_action = "enter"
                 st.session_state.ms_lokasi = []
                 st.session_state.ms_wilayah = []
@@ -1730,6 +1736,7 @@ if st.session_state.active_view == "Upload Data BPR":
                             save_status = upload_parquet_to_drive(folder_id, pq_name, pq_bytes)
                             list_bpr_parquet_catalog.clear()
                             load_bpr_file_by_id.clear()
+                            build_trend_df.clear()
 
                             st.session_state.selected_bpr_date = bpr_date_str
                             st.session_state.inter_df = None
@@ -1813,7 +1820,6 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                     key="tr_exp_sku",
                 )
 
-            # Hanya muat 1 file referensi (End Date) untuk daftar pilihan dropdown cross-filter agar ringan
             ref_meta = next(
                 (x for x in drive_catalog if x["bpr_date"] == tr_end_date),
                 drive_catalog[0],
@@ -1975,7 +1981,6 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                             "file_name": f"OT_Trend_BPR_{tr_start_date}_sd_{tr_end_date}.xlsx",
                         }
 
-            # Tampilkan hasil hanya setelah Submit & Export pernah diklik
             payload = st.session_state.trend_export_payload
             if payload is None:
                 st.info("Klik tombol **Submit & Export** di atas untuk menarik data tren dan menampilkan preview 10 baris.")
@@ -2031,15 +2036,7 @@ else:
             raw_loaded_df = create_empty_bpr_df()
             st.error(f"Gagal memuat file `{active_meta['name']}`: {load_err}")
 
-    if is_fullscreen_kiosk:
-        curr_idx = st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)
-        curr_slide_loc = SLIDE_SEQUENCE[curr_idx]
-        effective_lokasi = [curr_slide_loc]
-        st.markdown(
-            f"<div class='slide-banner'>🖥️ Full Screen Auto-Slide ({SLIDE_INTERVAL_SEC} detik): Menampilkan <b>{curr_slide_loc}</b> ({curr_idx + 1} / {len(SLIDE_SEQUENCE)})</div>",
-            unsafe_allow_html=True,
-        )
-    else:
+    if not is_fullscreen_kiosk:
         with st.container(border=True):
             f_col1, f_col2, f_col3, f_col4 = st.columns([1.05, 1.35, 1.25, 1.35])
 
@@ -2165,6 +2162,9 @@ else:
                 st.info(
                     f"Menampilkan Tanggal Analisis **`{active_meta['bpr_date']}`** • Sumber: **`{active_meta['name']}`** ({len(raw_loaded_df):,} baris, Sheet: `{sheet_name}`) • Filter Lokasi: **`{loc_txt}`**."
                 )
+    else:
+        curr_slide_label = SLIDE_SEQUENCE[st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)]
+        effective_lokasi = [] if curr_slide_label == "ALL" else [curr_slide_label]
 
     df = apply_all_cross_filters(
         raw_loaded_df,
@@ -2190,14 +2190,23 @@ else:
         )
 
     # ==========================================================================
-    # VIEW 1: EXECUTIVE SUMMARY (4 KPI + GIT + TREND 7/30D + BAR + TOP 10)
+    # HELPER KOMPONEN EXECUTIVE SUMMARY
     # ==========================================================================
-    def render_trend_section(trend_df: pd.DataFrame):
+    def render_trend_section(
+        trend_df: pd.DataFrame,
+        key_suffix: str = "",
+        chart_height: int | None = None,
+        compact_header: bool = False,
+    ):
         with st.container(border=True):
-            th1, th2, th3 = st.columns([2.9, 1.1, 1.5])
+            if compact_header:
+                th1, th2, th3 = st.columns([1.4, 1.0, 1.35])
+            else:
+                th1, th2, th3 = st.columns([2.9, 1.1, 1.5])
             with th1:
                 st.markdown("**Trend BPR**")
-                st.caption("Pergerakan historis hingga Tanggal Analisis sesuai filter aktif.")
+                if not compact_header:
+                    st.caption("Pergerakan historis hingga Tanggal Analisis sesuai filter aktif.")
             with th2:
                 period_opts = ["7 Hari", "30 Hari (MTD)"]
                 if st.session_state.trend_period not in period_opts:
@@ -2207,10 +2216,11 @@ else:
                     options=period_opts,
                     index=period_opts.index(st.session_state.trend_period),
                     label_visibility="collapsed",
+                    key=f"sel_trend_period{key_suffix}",
                 )
                 if selected_period != st.session_state.trend_period:
                     st.session_state.trend_period = selected_period
-                    st.rerun()
+                    trigger_app_rerun()
             with th3:
                 metric_opts = [
                     "Komposisi BPR Color (%)",
@@ -2225,10 +2235,11 @@ else:
                     options=metric_opts,
                     index=metric_opts.index(st.session_state.trend_metric),
                     label_visibility="collapsed",
+                    key=f"sel_trend_metric{key_suffix}",
                 )
                 if selected_metric != st.session_state.trend_metric:
                     st.session_state.trend_metric = selected_metric
-                    st.rerun()
+                    trigger_app_rerun()
 
             if trend_df.empty:
                 st.info("Belum ada data historis untuk menampilkan grafik tren.")
@@ -2251,7 +2262,7 @@ else:
                             text=text_labels,
                             textposition="inside",
                             insidetextanchor="middle",
-                            textfont=dict(color=FONTS[c], size=11, family="sans-serif"),
+                            textfont=dict(color=FONTS[c], size=10 if compact_header else 11, family="sans-serif"),
                             marker=dict(
                                 color=COLORS[c],
                                 line=dict(color="rgba(255,255,255,0.35)", width=0.8),
@@ -2268,17 +2279,17 @@ else:
 
                 fig_stack.update_layout(
                     barmode="stack",
-                    height=315,
-                    margin=dict(t=24, b=10, l=10, r=10),
+                    height=chart_height if chart_height is not None else 315,
+                    margin=dict(t=18 if compact_header else 24, b=8, l=8, r=8),
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="rgba(0,0,0,0)",
                     legend=dict(
                         orientation="h",
                         yanchor="bottom",
-                        y=1.02,
+                        y=1.01,
                         xanchor="left",
                         x=0,
-                        font=dict(size=11),
+                        font=dict(size=10 if compact_header else 11),
                     ),
                     xaxis=dict(type="category", showgrid=False),
                     yaxis=dict(
@@ -2287,7 +2298,7 @@ else:
                         gridcolor="rgba(128,128,128,0.22)",
                     ),
                 )
-                st.plotly_chart(fig_stack, use_container_width=True, key="trend_chart_stacked")
+                st.plotly_chart(fig_stack, use_container_width=True, key=f"trend_chart_stacked{key_suffix}")
                 return
 
             if selected_metric == "Stock":
@@ -2323,14 +2334,14 @@ else:
                     text=text_vals,
                     textposition="top center",
                     line=dict(color=line_color, width=3),
-                    marker=dict(size=9, color=line_color),
+                    marker=dict(size=8 if compact_header else 9, color=line_color),
                     hovertemplate=hover_tpl,
                 )
             )
             fig.update_layout(
                 showlegend=False,
-                height=270,
-                margin=dict(t=28, b=10, l=10, r=20),
+                height=chart_height if chart_height is not None else 270,
+                margin=dict(t=24, b=8, l=8, r=16),
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="rgba(0,0,0,0)",
                 xaxis=dict(type="category", showgrid=False),
@@ -2341,10 +2352,17 @@ else:
                     separatethousands=y_sep,
                 ),
             )
-            st.plotly_chart(fig, use_container_width=True, key="trend_chart_line")
+            st.plotly_chart(fig, use_container_width=True, key=f"trend_chart_line{key_suffix}")
 
 
-    def render_bpr_bar_section(sub_df: pd.DataFrame, scope_title: str, loc_groups: list, chart_key: str):
+    def render_bpr_bar_section(
+        sub_df: pd.DataFrame,
+        scope_title: str,
+        loc_groups: list,
+        chart_key: str,
+        chart_height: int = 340,
+        right_margin: int = 85,
+    ):
         active_sub = sub_df[~sub_df["_excluded"]] if not sub_df.empty else sub_df
         counts = [int((active_sub["_color"] == c).sum()) if not active_sub.empty else 0 for c in ORDER]
         total = sum(counts)
@@ -2374,12 +2392,12 @@ else:
         )
         fig.update_layout(
             showlegend=False,
-            margin=dict(t=10, b=10, l=10, r=85),
-            height=340,
+            margin=dict(t=8, b=8, l=8, r=right_margin),
+            height=chart_height,
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
             xaxis=dict(
-                range=[0, max_cnt * 1.32 if max_cnt > 0 else 10],
+                range=[0, max_cnt * 1.36 if max_cnt > 0 else 10],
                 showgrid=True,
                 gridcolor="rgba(128,128,128,0.22)",
                 zeroline=False,
@@ -2408,17 +2426,17 @@ else:
                 st.session_state.popup_dest = None
                 st.session_state.popup_show_inter = False
                 st.session_state.bar_chart_rev += 1
-                st.rerun()
+                trigger_app_rerun()
 
 
-    def render_top10_table(sub_df: pd.DataFrame, cats: list, mode: str):
+    def render_top10_table(sub_df: pd.DataFrame, cats: list, mode: str, table_height: int | None = None):
         metric_col = "Qty Shortage (KRT)" if mode == "shortage" else "Qty Excess (KRT)"
         if sub_df.empty:
             empty_disp = pd.DataFrame(columns=[
                 "Group Name", "SKU Name", "Location", "Norm", "Stock",
                 "Physical BP", "GIT Transfer", metric_col
             ])
-            st.dataframe(empty_disp, hide_index=True, use_container_width=True)
+            st.dataframe(empty_disp, hide_index=True, use_container_width=True, height=table_height)
             st.caption(f"Top 0 baris • Peringkat berdasarkan {metric_col}")
             return
 
@@ -2446,7 +2464,7 @@ else:
             metric_col: cand["_topQty"].map(lambda x: f"{x:,.0f}"),
         })
         styled = style_bp_badge(disp, "Physical BP", cand["_color"])
-        st.dataframe(styled, hide_index=True, use_container_width=True)
+        st.dataframe(styled, hide_index=True, use_container_width=True, height=table_height)
         st.caption(f"Top {len(disp)} baris • Peringkat berdasarkan {metric_col}")
 
 
@@ -2482,18 +2500,27 @@ else:
                 )
 
 
-    if st.session_state.active_view == "Executive Summary":
+    def render_exec_summary_dashboard(
+        scope_df: pd.DataFrame,
+        loc_list: list,
+        wil_list: list,
+        depo_list: list,
+        kel_list: list,
+        sku_q: str,
+        key_suffix: str = "",
+        slideshow_mode: bool = False,
+    ):
         ldc_groups = ["LDC", "LDC PPI"]
         depo_kpi_groups = ["DEPO UMUM", "DEPO SPM"]
         depo_agen_groups = ["DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
         lda_groups = ["LDC", "LDC PPI", "DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
 
-        lda_df = df[df["_loc_group"].isin(lda_groups)] if not df.empty else create_empty_bpr_df()
-        ldc_df = df[df["_loc_group"].isin(ldc_groups)] if not df.empty else create_empty_bpr_df()
-        depo_kpi_df = df[df["_loc_group"].isin(depo_kpi_groups)] if not df.empty else create_empty_bpr_df()
-        depo_agen_df = df[df["_loc_group"].isin(depo_agen_groups)] if not df.empty else create_empty_bpr_df()
+        lda_df = scope_df[scope_df["_loc_group"].isin(lda_groups)] if not scope_df.empty else create_empty_bpr_df()
+        ldc_df = scope_df[scope_df["_loc_group"].isin(ldc_groups)] if not scope_df.empty else create_empty_bpr_df()
+        depo_kpi_df = scope_df[scope_df["_loc_group"].isin(depo_kpi_groups)] if not scope_df.empty else create_empty_bpr_df()
+        depo_agen_df = scope_df[scope_df["_loc_group"].isin(depo_agen_groups)] if not scope_df.empty else create_empty_bpr_df()
 
-        uniq_sku = int(df["SKU_ID"].nunique()) if not df.empty else 0
+        uniq_sku = int(scope_df["SKU_ID"].nunique()) if not scope_df.empty else 0
 
         norm_lda = float(lda_df["Norm"].sum()) if not lda_df.empty else 0.0
         stock_lda = float(lda_df["Stock"].sum()) if not lda_df.empty else 0.0
@@ -2507,6 +2534,7 @@ else:
         stock_d = float(depo_kpi_df["Stock"].sum()) if not depo_kpi_df.empty else 0.0
         git_d = float(depo_kpi_df["GIT Transfer"].sum()) if not depo_kpi_df.empty else 0.0
 
+        # Baris 1: 4 Kartu KPI Ringkas
         k1, k2, k3, k4 = st.columns([0.55, 1.5, 1.47, 1.48])
         with k1:
             with st.container(border=True):
@@ -2528,71 +2556,174 @@ else:
                 drive_catalog,
                 st.session_state.selected_bpr_date,
                 st.session_state.trend_period,
-                effective_lokasi,
-                [] if is_fullscreen_kiosk else st.session_state.ms_wilayah,
-                [] if is_fullscreen_kiosk else st.session_state.ms_depo,
-                [] if is_fullscreen_kiosk else st.session_state.ms_kelompok,
-                "" if is_fullscreen_kiosk else st.session_state.search_sku,
+                loc_list,
+                wil_list,
+                depo_list,
+                kel_list,
+                sku_q,
+                _schema_v=SCHEMA_VERSION,
             )
             if drive_catalog and st.session_state.selected_bpr_date
             else pd.DataFrame()
         )
-        render_trend_section(trend_df)
 
-        ch1, ch2 = st.columns(2)
-        with ch1:
-            with st.container(border=True):
-                st.markdown("**BPR Color at LDC**")
-                st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC & LDC PPI. Klik warna untuk Top 10 LDC.")
-                render_bpr_bar_section(ldc_df, "LDC", ldc_groups, "bar_ldc")
-        with ch2:
-            with st.container(border=True):
-                st.markdown("**BPR Color at Depo & Agen**")
-                st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk DEPO Umum, DEPO SPM & AGEN Umum. Klik warna untuk Top 10 Depo & Agen.")
-                render_bpr_bar_section(depo_agen_df, "Depo & Agen", depo_agen_groups, "bar_depo")
+        # Baris 2: Saat mode Slideshow aktif, Trend BPR + BPR Color LDC + BPR Color Depo & Agen
+        # ditampilkan sejajar 3 kolom dalam 1 baris agar muat penuh 1 layar!
+        if slideshow_mode:
+            c_tr, c_ldc, c_depo = st.columns([1.55, 1.0, 1.0])
+            with c_tr:
+                render_trend_section(
+                    trend_df,
+                    key_suffix=key_suffix,
+                    chart_height=275,
+                    compact_header=True,
+                )
+            with c_ldc:
+                with st.container(border=True):
+                    st.markdown("**BPR Color at LDC**")
+                    render_bpr_bar_section(
+                        ldc_df,
+                        "LDC",
+                        ldc_groups,
+                        f"bar_ldc{key_suffix}",
+                        chart_height=275,
+                        right_margin=72,
+                    )
+            with c_depo:
+                with st.container(border=True):
+                    st.markdown("**BPR Color at Depo & Agen**")
+                    render_bpr_bar_section(
+                        depo_agen_df,
+                        "Depo & Agen",
+                        depo_agen_groups,
+                        f"bar_depo{key_suffix}",
+                        chart_height=275,
+                        right_margin=72,
+                    )
+        else:
+            render_trend_section(trend_df, key_suffix=key_suffix)
 
+            ch1, ch2 = st.columns(2)
+            with ch1:
+                with st.container(border=True):
+                    st.markdown("**BPR Color at LDC**")
+                    st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC & LDC PPI. Klik warna untuk Top 10 LDC.")
+                    render_bpr_bar_section(ldc_df, "LDC", ldc_groups, f"bar_ldc{key_suffix}")
+            with ch2:
+                with st.container(border=True):
+                    st.markdown("**BPR Color at Depo & Agen**")
+                    st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk DEPO Umum, DEPO SPM & AGEN Umum. Klik warna untuk Top 10 Depo & Agen.")
+                    render_bpr_bar_section(depo_agen_df, "Depo & Agen", depo_agen_groups, f"bar_depo{key_suffix}")
+
+        # Tabel Top 10 Shortage & Excess
+        tbl_h = 230 if slideshow_mode else None
         t1, t2 = st.columns(2)
         with t1:
             with st.container(border=True):
                 st.markdown("**Top 10 Shortage Stock at LDC**")
-                st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
-                render_top10_table(ldc_df, ["Black", "Green"], "shortage")
+                if not slideshow_mode:
+                    st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                render_top10_table(ldc_df, ["Black", "Green"], "shortage", table_height=tbl_h)
         with t2:
             with st.container(border=True):
                 st.markdown("**Top 10 Shortage Stock at Depo & Agen**")
-                st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
-                render_top10_table(depo_agen_df, ["Black", "Green"], "shortage")
+                if not slideshow_mode:
+                    st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                render_top10_table(depo_agen_df, ["Black", "Green"], "shortage", table_height=tbl_h)
 
         t3, t4 = st.columns(2)
         with t3:
             with st.container(border=True):
                 st.markdown("**Top 10 Excess Stock at LDC**")
-                st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
-                render_top10_table(ldc_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
+                if not slideshow_mode:
+                    st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
+                render_top10_table(ldc_df, ["LightBrown", "Brown", "DarkGrey"], "excess", table_height=tbl_h)
         with t4:
             with st.container(border=True):
                 st.markdown("**Top 10 Excess Stock at Depo & Agen**")
-                st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
-                render_top10_table(depo_agen_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
+                if not slideshow_mode:
+                    st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
+                render_top10_table(depo_agen_df, ["LightBrown", "Brown", "DarkGrey"], "excess", table_height=tbl_h)
 
-        # Auto-Slide Timer (15 detik): LDC -> DEPO UMUM -> DEPO SPM -> AGEN UMUM
-        if st.session_state.auto_slide_active and not popup_is_showing:
-            if hasattr(st, "fragment"):
-                @st.fragment(run_every=SLIDE_INTERVAL_SEC)
-                def _auto_slide_fragment_ticker():
-                    if st.session_state.get("auto_slide_active", False):
-                        now_ts = time.time()
-                        if now_ts - st.session_state.get("auto_slide_last_ts", 0.0) >= (SLIDE_INTERVAL_SEC - 0.5):
-                            st.session_state.auto_slide_idx = (st.session_state.auto_slide_idx + 1) % len(SLIDE_SEQUENCE)
-                            st.session_state.auto_slide_last_ts = now_ts
-                            st.rerun()
+    # ==========================================================================
+    # VIEW 1: EXECUTIVE SUMMARY (MODE NORMAL VS MODE AUTO-SLIDE LOOPING 20 DETIK)
+    # ==========================================================================
+    if st.session_state.active_view == "Executive Summary":
+        if is_fullscreen_kiosk and not popup_is_showing and hasattr(st, "fragment"):
+            @st.fragment(run_every=SLIDE_INTERVAL_SEC)
+            def _exec_kiosk_slideshow_fragment():
+                if st.session_state.get("auto_slide_just_started", False):
+                    st.session_state.auto_slide_just_started = False
+                else:
+                    st.session_state.auto_slide_idx = (
+                        st.session_state.get("auto_slide_idx", 0) + 1
+                    ) % len(SLIDE_SEQUENCE)
 
-                _auto_slide_fragment_ticker()
-            else:
-                time.sleep(SLIDE_INTERVAL_SEC)
-                st.session_state.auto_slide_idx = (st.session_state.auto_slide_idx + 1) % len(SLIDE_SEQUENCE)
-                st.session_state.auto_slide_last_ts = time.time()
-                st.rerun()
+                curr_idx = st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)
+                curr_label = SLIDE_SEQUENCE[curr_idx]
+                curr_loc_filter = [] if curr_label == "ALL" else [curr_label]
+
+                st.markdown(
+                    f"<div class='slide-banner'>🖥️ Full Screen Auto-Slide: Menampilkan <b>{curr_label}</b> ({curr_idx + 1} / {len(SLIDE_SEQUENCE)})</div>",
+                    unsafe_allow_html=True,
+                )
+
+                slide_df = apply_all_cross_filters(
+                    raw_loaded_df, curr_loc_filter, [], [], [], ""
+                )
+                render_exec_summary_dashboard(
+                    scope_df=slide_df,
+                    loc_list=curr_loc_filter,
+                    wil_list=[],
+                    depo_list=[],
+                    kel_list=[],
+                    sku_q="",
+                    key_suffix="_kiosk",
+                    slideshow_mode=True,
+                )
+
+            _exec_kiosk_slideshow_fragment()
+
+        elif is_fullscreen_kiosk and not popup_is_showing:
+            curr_idx = st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)
+            curr_label = SLIDE_SEQUENCE[curr_idx]
+            curr_loc_filter = [] if curr_label == "ALL" else [curr_label]
+            st.markdown(
+                f"<div class='slide-banner'>🖥️ Full Screen Auto-Slide: Menampilkan <b>{curr_label}</b> ({curr_idx + 1} / {len(SLIDE_SEQUENCE)})</div>",
+                unsafe_allow_html=True,
+            )
+            render_exec_summary_dashboard(
+                scope_df=df,
+                loc_list=curr_loc_filter,
+                wil_list=[],
+                depo_list=[],
+                kel_list=[],
+                sku_q="",
+                key_suffix="_kiosk_fb",
+                slideshow_mode=True,
+            )
+            time.sleep(SLIDE_INTERVAL_SEC)
+            st.session_state.auto_slide_idx = (st.session_state.auto_slide_idx + 1) % len(SLIDE_SEQUENCE)
+            st.rerun()
+
+        else:
+            if is_fullscreen_kiosk:
+                curr_idx = st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)
+                curr_label = SLIDE_SEQUENCE[curr_idx]
+                st.markdown(
+                    f"<div class='slide-banner'>⏸️ Auto-Slide Dijeda Sementara (Pop-up Terbuka): <b>{curr_label}</b> ({curr_idx + 1} / {len(SLIDE_SEQUENCE)})</div>",
+                    unsafe_allow_html=True,
+                )
+            render_exec_summary_dashboard(
+                scope_df=df,
+                loc_list=effective_lokasi,
+                wil_list=[] if is_fullscreen_kiosk else st.session_state.ms_wilayah,
+                depo_list=[] if is_fullscreen_kiosk else st.session_state.ms_depo,
+                kel_list=[] if is_fullscreen_kiosk else st.session_state.ms_kelompok,
+                sku_q="" if is_fullscreen_kiosk else st.session_state.search_sku,
+                key_suffix="",
+                slideshow_mode=is_fullscreen_kiosk,
+            )
 
     # ==========================================================================
     # VIEW 2-6: CATEGORY VIEWS + GENERATE INTERSWITCH DI SHORTAGE & EXCESS
