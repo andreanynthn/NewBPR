@@ -1,3 +1,4 @@
+import hashlib
 import io
 import re
 import time
@@ -25,7 +26,7 @@ except ImportError:
 # 1. KONFIGURASI GLOBAL, SAKLAR MENU, LOGO & PALET WARNA
 # ==============================================================================
 OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
-SCHEMA_VERSION = "v10_gemini_exec_summary"
+SCHEMA_VERSION = "v13_how_to_use_guide"
 
 # Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
 SHOW_STANDALONE_INTERSWITCH_MENU = False
@@ -99,6 +100,7 @@ BASE_MENU_ITEMS = [
     "Unknown Data",
     "Download Excel Tren BPR",
     "Upload Data BPR",
+    "How To Use",
 ]
 
 MENU_ITEMS = (
@@ -167,6 +169,33 @@ st.markdown(
         border-left: 4px solid #6366F1;
         margin-top: 8px;
         line-height: 1.55;
+    }
+    .guide-case-box {
+        padding: 12px 16px;
+        border-radius: 8px;
+        background: rgba(2, 132, 199, 0.07);
+        border-left: 4px solid #0284C7;
+        margin-top: 6px;
+        margin-bottom: 10px;
+        line-height: 1.55;
+    }
+    .guide-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.88rem;
+        margin-top: 6px;
+    }
+    .guide-table th {
+        text-align: left;
+        padding: 9px 12px;
+        background: rgba(148, 163, 184, 0.18);
+        border-bottom: 2px solid rgba(148, 163, 184, 0.4);
+        font-weight: 700;
+    }
+    .guide-table td {
+        padding: 8px 12px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+        vertical-align: middle;
     }
 
     /* Warna Dinamis Availability Stok sesuai Range Warna BPR (Kontras Optimal Light & Dark) */
@@ -261,7 +290,7 @@ def trigger_app_rerun():
 
 
 # ==============================================================================
-# 2. KONEKSI GOOGLE DRIVE (READ & WRITE), KATALOG PARQUET & ETL PARSER
+# 2. KONEKSI GOOGLE DRIVE (READ & WRITE), ANTI-DUPLIKAT & ETL PARSER
 # ==============================================================================
 def get_drive_service():
     cfg = st.secrets["gcp_oauth"]
@@ -283,18 +312,40 @@ def extract_folder_id(raw_val: str) -> str:
     return m.group(1) if m else s
 
 
+def _validate_ymd(y: int, m: int, d: int) -> str | None:
+    try:
+        dt = datetime(y, m, d)
+        return dt.strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+
 def parse_date_from_filename(fname: str) -> str | None:
-    """Ekstrak tanggal YYYY-MM-DD murni dari nama file Parquet (misal BPR_ALL _2026-12-10.parquet)."""
+    """
+    Ekstrak tanggal kalender YYYY-MM-DD murni dari NAMA FILE Parquet
+    (misal BPR_ALL _2026-12-11.parquet -> 2026-12-11), tanpa bergantung pada modifiedTime.
+    """
     s = str(fname or "")
-    m_iso = re.search(r"(\d{4}-\d{2}-\d{2})", s)
-    if m_iso:
-        return m_iso.group(1)
-    m_dmy = re.search(r"(\d{2})-(\d{2})-(\d{4})", s)
+    stem = re.sub(r"\.(parquet|xlsx|xls|csv)$", "", s, flags=re.I)
+
+    m_ymd = re.search(r"(?<!\d)(20\d{2})[-_.](\d{1,2})[-_.](\d{1,2})(?!\d)", stem)
+    if m_ymd:
+        valid = _validate_ymd(int(m_ymd.group(1)), int(m_ymd.group(2)), int(m_ymd.group(3)))
+        if valid:
+            return valid
+
+    m_dmy = re.search(r"(?<!\d)(\d{1,2})[-_.](\d{1,2})[-_.](20\d{2})(?!\d)", stem)
     if m_dmy:
-        return f"{m_dmy.group(3)}-{m_dmy.group(2)}-{m_dmy.group(1)}"
-    m_compact = re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)", s)
+        valid = _validate_ymd(int(m_dmy.group(3)), int(m_dmy.group(2)), int(m_dmy.group(1)))
+        if valid:
+            return valid
+
+    m_compact = re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)", stem)
     if m_compact:
-        return f"{m_compact.group(1)}-{m_compact.group(2)}-{m_compact.group(3)}"
+        valid = _validate_ymd(int(m_compact.group(1)), int(m_compact.group(2)), int(m_compact.group(3)))
+        if valid:
+            return valid
+
     return None
 
 
@@ -359,8 +410,70 @@ def create_empty_bpr_df() -> pd.DataFrame:
     return pd.DataFrame(columns=cols)
 
 
+def deduplicate_bpr_rows(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """
+    Pagar Anti-Duplikat Internal:
+    - Untuk baris lengkap (SKU_ID & Destination terisi), hapus duplikat berdasarkan
+      kunci bisnis (BPRDate, SKU_ID, Location_Type, Destination, Unit).
+    - Untuk baris tidak lengkap (Unknown Data), hanya hapus jika 100% identik di seluruh kolom.
+    """
+    if df.empty:
+        return df, 0
+
+    before_cnt = len(df)
+    has_key = (df["SKU_ID"].str.strip() != "") & (df["Destination"].str.strip() != "")
+
+    df_keyed = df[has_key].copy()
+    df_unkeyed = df[~has_key].copy()
+
+    if not df_keyed.empty:
+        df_keyed["_k_sku"] = df_keyed["SKU_ID"].str.upper().str.strip()
+        df_keyed["_k_loc"] = df_keyed["Location_Type"].str.upper().str.strip()
+        df_keyed["_k_dest"] = df_keyed["Destination"].str.upper().str.strip()
+        df_keyed["_k_unit"] = df_keyed["Unit"].str.upper().str.strip()
+        df_keyed["_k_date"] = df_keyed["BPRDate"].str.strip()
+        df_keyed = df_keyed.drop_duplicates(
+            subset=["_k_date", "_k_sku", "_k_loc", "_k_dest", "_k_unit"],
+            keep="last",
+        ).drop(columns=["_k_sku", "_k_loc", "_k_dest", "_k_unit", "_k_date"])
+
+    if not df_unkeyed.empty:
+        check_cols = [c for c in CANONICAL_PARQUET_COLS if c in df_unkeyed.columns]
+        df_unkeyed = df_unkeyed.drop_duplicates(subset=check_cols, keep="last")
+
+    cleaned = pd.concat([df_keyed, df_unkeyed], axis=0).sort_index().reset_index(drop=True)
+    removed_cnt = max(0, before_cnt - len(cleaned))
+    return cleaned, removed_cnt
+
+
+def compute_bpr_content_fingerprint(df: pd.DataFrame) -> str:
+    """
+    Menghasilkan sidik jari SHA-256 deterministik dari isi data BPR (terlepas dari nama file Excel),
+    untuk mendeteksi apakah 1 file yang sama sedang di-upload 2 kali.
+    """
+    if df.empty:
+        return "empty"
+    work = df.copy()
+    for c in CANONICAL_PARQUET_COLS:
+        if c not in work.columns:
+            work[c] = ""
+    work = work[CANONICAL_PARQUET_COLS].copy()
+    for num_c in ["Norm", "Stock", "Physical BP", "GIT Transfer"]:
+        work[num_c] = pd.to_numeric(work[num_c], errors="coerce").fillna(0.0).round(4)
+    for str_c in [c for c in CANONICAL_PARQUET_COLS if c not in ["Norm", "Stock", "Physical BP", "GIT Transfer"]]:
+        work[str_c] = work[str_c].fillna("").astype(str).str.strip()
+
+    work = work.sort_values(
+        by=["BPRDate", "SKU_ID", "Location_Type", "Destination", "Unit"],
+        kind="mergesort",
+    ).reset_index(drop=True)
+
+    row_hashes = pd.util.hash_pandas_object(work, index=False).values.tobytes()
+    return hashlib.sha256(row_hashes).hexdigest()
+
+
 def standardize_bpr_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
-    """Membersihkan raw dataframe menjadi struktur standar + aturan bisnis & klasifikasi Lokasi."""
+    """Membersihkan raw dataframe menjadi struktur standar + anti-duplikat + aturan bisnis."""
     if len(raw_df) > 500000:
         raise ValueError("Jumlah baris melebihi batas aman 500.000 baris.")
 
@@ -404,13 +517,17 @@ def standardize_bpr_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     df["Physical BP"] = to_number_or_nan(raw_df[col_map["Physical BP"]]).fillna(0.0) if col_map["Physical BP"] else 0.0
     df["GIT Transfer"] = to_number_or_nan(raw_df[col_map["GIT Transfer"]]).fillna(0.0) if col_map["GIT Transfer"] else 0.0
 
+    df, dup_removed = deduplicate_bpr_rows(df)
+
     df["Site"] = np.where(
         df["Location_Type"].str.upper() == "MT",
         df["Destination"].str.upper(),
         "",
     )
 
-    return apply_business_rules(df)
+    out_df = apply_business_rules(df)
+    out_df.attrs["dup_rows_removed"] = dup_removed
+    return out_df
 
 
 def parse_excel_or_csv_buffer(buffer: io.BytesIO, fname: str):
@@ -471,36 +588,106 @@ def convert_df_to_parquet_bytes(df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
-def upload_parquet_to_drive(folder_id: str, filename: str, parquet_bytes: bytes) -> str:
-    """Menyimpan (atau menimpa jika tanggal sama) file Parquet ke Google Drive Source Folder."""
-    service = get_drive_service()
-    safe_name = filename.replace("'", "\\'")
-    query = f"'{folder_id}' in parents and name = '{safe_name}' and trashed = false"
-    res = service.files().list(
-        q=query,
-        pageSize=1,
-        fields="files(id, name)",
-        supportsAllDrives=True,
-        includeItemsFromAllDrives=True,
-    ).execute()
+@st.cache_data(ttl=600, show_spinner=False)
+def inspect_uploaded_excel_cached(file_bytes: bytes, file_name: str, _schema_v: str = SCHEMA_VERSION) -> dict:
+    """Memeriksa & mem-parsing file Excel yang dipilih user sekali saja (cached) untuk deteksi duplikat."""
+    try:
+        buf = io.BytesIO(file_bytes)
+        raw_df, sheet_used = parse_excel_or_csv_buffer(buf, file_name)
+        clean_df = standardize_bpr_dataframe(raw_df)
+        if clean_df.empty:
+            return {"ok": False, "error": "File Excel kosong atau tidak memiliki baris data BPR yang valid."}
+        bpr_date_str = extract_bpr_date_label(clean_df)
+        content_hash = compute_bpr_content_fingerprint(clean_df)
+        dup_removed = int(clean_df.attrs.get("dup_rows_removed", 0))
+        return {
+            "ok": True,
+            "sheet": sheet_used,
+            "bpr_date": bpr_date_str,
+            "row_count": len(clean_df),
+            "dup_removed": dup_removed,
+            "sha256": content_hash,
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
-    existing = res.get("files", [])
+
+def upload_parquet_to_drive(
+    folder_id: str,
+    bpr_date_str: str,
+    filename: str,
+    parquet_bytes: bytes,
+    content_sha256: str,
+) -> str:
+    """
+    Menyimpan file Parquet ke Google Drive dengan pagar anti-duplikat:
+    - Jika file dengan tanggal BPR yang sama sudah ada (termasuk variasi nama file),
+      timpa file kanonik dan pindahkan sisa file duplikat tanggal yang sama ke Trash.
+    """
+    service = get_drive_service()
+
+    all_in_folder = []
+    page_token = None
+    while True:
+        res = service.files().list(
+            q=f"'{folder_id}' in parents and trashed = false",
+            pageSize=1000,
+            pageToken=page_token,
+            fields="nextPageToken, files(id, name, modifiedTime)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        ).execute()
+        all_in_folder.extend(res.get("files", []))
+        page_token = res.get("nextPageToken")
+        if not page_token:
+            break
+
+    same_date_files = [
+        f for f in all_in_folder
+        if str(f.get("name", "")).lower().endswith(".parquet")
+        and (
+            str(f.get("name", "")) == filename
+            or parse_date_from_filename(str(f.get("name", ""))) == bpr_date_str
+        )
+    ]
+
     media = MediaIoBaseUpload(
         io.BytesIO(parquet_bytes),
         mimetype="application/octet-stream",
         resumable=True,
     )
+    props_meta = {"bpr_sha256": content_sha256, "bpr_date": bpr_date_str}
 
-    if existing:
-        file_id = existing[0]["id"]
+    if same_date_files:
+        same_date_files.sort(
+            key=lambda x: (1 if str(x.get("name", "")) == filename else 0, str(x.get("modifiedTime", ""))),
+            reverse=True,
+        )
+        primary_file = same_date_files[0]
         service.files().update(
-            fileId=file_id,
+            fileId=primary_file["id"],
+            body={"name": filename, "properties": props_meta},
             media_body=media,
             supportsAllDrives=True,
         ).execute()
-        return "diperbarui (overwrite) di Google Drive"
+
+        for extra_f in same_date_files[1:]:
+            try:
+                service.files().update(
+                    fileId=extra_f["id"],
+                    body={"trashed": True},
+                    supportsAllDrives=True,
+                ).execute()
+            except Exception:
+                pass
+
+        return "diperbarui (overwrite tanpa duplikat) di Google Drive"
     else:
-        meta = {"name": filename, "parents": [folder_id]}
+        meta = {
+            "name": filename,
+            "parents": [folder_id],
+            "properties": props_meta,
+        }
         service.files().create(
             body=meta,
             media_body=media,
@@ -512,44 +699,65 @@ def upload_parquet_to_drive(folder_id: str, filename: str, parquet_bytes: bytes)
 
 @st.cache_data(ttl=3600, show_spinner="Memeriksa daftar file Parquet BPR di Google Drive...")
 def list_bpr_parquet_catalog(folder_id: str, _schema_v: str = SCHEMA_VERSION) -> list:
-    """Mengambil daftar file Parquet di Drive dan mengurutkannya berdasarkan tanggal pada NAMA FILE (DESC)."""
+    """
+    Mengambil SELURUH daftar file Parquet di Google Drive (dengan paginasi penuh)
+    dan mengurutkannya murni berdasarkan TANGGAL PADA NAMA FILE Parquet (terbaru di atas),
+    bukan berdasarkan date modified.
+    """
     service = get_drive_service()
     query = f"'{folder_id}' in parents and trashed = false"
-    res = service.files().list(
-        q=query,
-        pageSize=1000,
-        fields="files(id, name, mimeType, modifiedTime)",
-        supportsAllDrives=True,
-        includeItemsFromAllDrives=True,
-    ).execute()
 
-    files = res.get("files", [])
-    parquet_files = [f for f in files if str(f.get("name", "")).lower().endswith(".parquet")]
+    all_files = []
+    page_token = None
+    while True:
+        res = service.files().list(
+            q=query,
+            pageSize=1000,
+            pageToken=page_token,
+            fields="nextPageToken, files(id, name, mimeType, modifiedTime, properties)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        ).execute()
+        all_files.extend(res.get("files", []))
+        page_token = res.get("nextPageToken")
+        if not page_token:
+            break
+
+    parquet_files = [f for f in all_files if str(f.get("name", "")).lower().endswith(".parquet")]
     target_files = parquet_files if parquet_files else [
-        f for f in files if re.search(r"\.(xlsx|xls|csv)$", str(f.get("name", "")), re.I)
+        f for f in all_files if re.search(r"\.(xlsx|xls|csv)$", str(f.get("name", "")), re.I)
     ]
 
     by_date = {}
     for f in target_files:
         fname = str(f.get("name", ""))
         mod_iso = str(f.get("modifiedTime", ""))
+        props = f.get("properties") or {}
         parsed_date = parse_date_from_filename(fname)
+        has_name_date = 1 if parsed_date is not None else 0
+
         if not parsed_date:
-            parsed_date = mod_iso[:10] if len(mod_iso) >= 10 else datetime.now().strftime("%Y-%m-%d")
+            parsed_date = mod_iso[:10] if len(mod_iso) >= 10 else "1970-01-01"
 
         is_pq = 1 if fname.lower().endswith(".parquet") else 0
-        rank_key = (is_pq, mod_iso)
+        dup_tiebreak = (is_pq, mod_iso)
 
-        if parsed_date not in by_date or rank_key > by_date[parsed_date]["_rank"]:
+        if parsed_date not in by_date or dup_tiebreak > by_date[parsed_date]["_tie"]:
             by_date[parsed_date] = {
                 "bpr_date": parsed_date,
+                "has_name_date": has_name_date,
                 "id": f["id"],
                 "name": fname,
                 "modifiedTime": mod_iso,
-                "_rank": rank_key,
+                "sha256": str(props.get("bpr_sha256", "") or ""),
+                "_tie": dup_tiebreak,
             }
 
-    catalog = sorted(by_date.values(), key=lambda x: x["bpr_date"], reverse=True)
+    catalog = sorted(
+        by_date.values(),
+        key=lambda x: (x["has_name_date"], x["bpr_date"]),
+        reverse=True,
+    )
     return catalog
 
 
@@ -987,6 +1195,13 @@ def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
     return res_df
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_cached_interswitch(file_id: str, fname: str, mod_time: str, _schema_v: str = SCHEMA_VERSION) -> pd.DataFrame:
+    """Shared cache Interswitch agar 50 user bersamaan tidak menghitung ulang simulasi."""
+    full_df, _, _ = load_bpr_file_by_id(file_id, fname, mod_time, _schema_v=_schema_v)
+    return run_interswitch_2tier(full_df)
+
+
 # ==============================================================================
 # 3B. GEMINI AI EXECUTIVE BRIEFING BUILDER (DINAMIS SESUAI FILTER AKTIF)
 # ==============================================================================
@@ -1007,6 +1222,7 @@ def build_ai_executive_prompt(
     trend_df: pd.DataFrame,
     ldc_df: pd.DataFrame,
     depo_agen_df: pd.DataFrame,
+    all_inter_df: pd.DataFrame,
     raw_full_df: pd.DataFrame,
     active_wilayah: list,
     active_depo: list,
@@ -1086,9 +1302,8 @@ def build_ai_executive_prompt(
 
     inter_summary_lines = []
     try:
-        all_inter = run_interswitch_2tier(raw_full_df)
-        if not all_inter.empty:
-            inter_sub = all_inter
+        if not all_inter_df.empty:
+            inter_sub = all_inter_df
             if active_wilayah:
                 inter_sub = inter_sub[
                     inter_sub["Wilayah Pengirim"].isin(active_wilayah)
@@ -1174,8 +1389,9 @@ Tulis dalam Bahasa Indonesia profesional yang lugas, langsung ke poin tanpa basa
     return prompt
 
 
-def generate_gemini_summary_text(prompt_text: str) -> str:
-    """Memanggil Gemini API menggunakan SDK google-genai."""
+@st.cache_data(ttl=3600, show_spinner=False)
+def generate_gemini_summary_cached(prompt_text: str, _schema_v: str = SCHEMA_VERSION) -> str:
+    """Memanggil Gemini API (dengan shared cache antar user untuk kombinasi filter yang identik)."""
     if not HAS_GENAI_SDK:
         raise RuntimeError(
             "Library `google-genai` belum terinstal. Pastikan `google-genai` sudah ditambahkan ke `requirements.txt`."
@@ -1448,6 +1664,7 @@ def format_interswitch_display_df(idf: pd.DataFrame) -> pd.DataFrame:
 @st.dialog("Top 10 Distribusi Lokasi", width="large")
 def open_bpr_drilldown_popup(
     df_scope: pd.DataFrame,
+    active_meta_info: dict | None,
     df_full_all: pd.DataFrame,
     active_color: str,
     scope_title: str,
@@ -1570,7 +1787,16 @@ def open_bpr_drilldown_popup(
 
     if st.session_state.popup_show_inter:
         st.divider()
-        all_inter = run_interswitch_2tier(df_full_all)
+        if active_meta_info is not None:
+            all_inter = get_cached_interswitch(
+                active_meta_info["id"],
+                active_meta_info["name"],
+                active_meta_info["modifiedTime"],
+                _schema_v=SCHEMA_VERSION,
+            )
+        else:
+            all_inter = run_interswitch_2tier(df_full_all)
+
         scope_plain = selected_dest if selected_dest else f"Top 10 {loc_upper}"
 
         if all_inter.empty:
@@ -1718,11 +1944,12 @@ if "popup_chart_rev" not in st.session_state:
 
 drive_catalog = []
 drive_error_msg = None
-try:
-    folder_id = extract_folder_id(st.secrets["BPR_SOURCE_FOLDER_ID"])
-    drive_catalog = list_bpr_parquet_catalog(folder_id, _schema_v=SCHEMA_VERSION)
-except Exception as e:
-    drive_error_msg = str(e)
+if st.session_state.active_view != "How To Use":
+    try:
+        folder_id = extract_folder_id(st.secrets["BPR_SOURCE_FOLDER_ID"])
+        drive_catalog = list_bpr_parquet_catalog(folder_id, _schema_v=SCHEMA_VERSION)
+    except Exception as e:
+        drive_error_msg = str(e)
 
 available_dates = [item["bpr_date"] for item in drive_catalog]
 
@@ -1733,7 +1960,9 @@ else:
     st.session_state.selected_bpr_date = None
 
 is_exec_view = st.session_state.active_view == "Executive Summary"
-is_special_menu = st.session_state.active_view in ["Upload Data BPR", "Download Excel Tren BPR"]
+is_special_menu = st.session_state.active_view in [
+    "Upload Data BPR", "Download Excel Tren BPR", "How To Use"
+]
 is_fullscreen_kiosk = is_exec_view and st.session_state.auto_slide_active
 
 # ==============================================================================
@@ -1908,7 +2137,7 @@ if col_reset is not None and not is_special_menu:
             st.rerun()
 
 # ==============================================================================
-# 9. MENU KHUSUS 1: UPLOAD DATA BPR (DENGAN OTORISASI PASSWORD)
+# 9. MENU KHUSUS 1: UPLOAD DATA BPR (DENGAN OTORISASI + PAGAR ANTI-DUPLIKAT)
 # ==============================================================================
 if st.session_state.active_view == "Upload Data BPR":
     with st.container(border=True):
@@ -1939,7 +2168,9 @@ if st.session_state.active_view == "Upload Data BPR":
             uh1, uh2 = st.columns([4.2, 1])
             with uh1:
                 st.markdown("### 📤 Upload & Konversi File Excel BPR (.xlsx / .xls)")
-                st.caption("File Excel yang di-upload akan dikonversi menjadi `BPR_ALL _(BPRDate).parquet` di Google Drive Source Folder.")
+                st.caption(
+                    "Dilengkapi **Pagar Anti-Duplikat**: mendeteksi otomatis jika file yang sama sudah pernah di-upload atau memiliki tanggal BPR yang sama."
+                )
             with uh2:
                 if st.button("🔒 Kunci Akses", use_container_width=True):
                     st.session_state.upload_authorized = False
@@ -1951,36 +2182,122 @@ if st.session_state.active_view == "Upload Data BPR":
                 label_visibility="collapsed",
             )
 
-            if st.button("🚀 Upload dan Convert File Excel", type="primary"):
+            can_submit_upload = True
+            is_exact_duplicate = False
+            need_overwrite_confirm = False
+            overwrite_checked = False
+            inspected_info = None
+
+            if uploaded_excel is not None:
+                inspected_info = inspect_uploaded_excel_cached(
+                    uploaded_excel.getvalue(), uploaded_excel.name, _schema_v=SCHEMA_VERSION
+                )
+                if not inspected_info.get("ok"):
+                    can_submit_upload = False
+                    st.error(f"File Excel tidak valid: {inspected_info.get('error')}")
+                else:
+                    cand_date = inspected_info["bpr_date"]
+                    cand_hash = inspected_info["sha256"]
+                    cand_rows = inspected_info["row_count"]
+                    cand_dups = inspected_info["dup_removed"]
+
+                    dup_note = (
+                        f" • **{cand_dups:,} baris duplikat internal otomatis dibersihkan**"
+                        if cand_dups > 0
+                        else ""
+                    )
+                    st.info(
+                        f"📄 Pratinjau File: Tanggal BPR **`{cand_date}`** • **{cand_rows:,} baris unik** (Sheet: `{inspected_info['sheet']}`){dup_note}."
+                    )
+
+                    existing_item = next(
+                        (item for item in drive_catalog if item["bpr_date"] == cand_date),
+                        None,
+                    )
+                    if existing_item is not None:
+                        existing_hash = existing_item.get("sha256", "")
+                        if not existing_hash:
+                            try:
+                                ex_df, _, _ = load_bpr_file_by_id(
+                                    existing_item["id"],
+                                    existing_item["name"],
+                                    existing_item["modifiedTime"],
+                                    _schema_v=SCHEMA_VERSION,
+                                )
+                                existing_hash = compute_bpr_content_fingerprint(ex_df)
+                            except Exception:
+                                existing_hash = ""
+
+                        if existing_hash and existing_hash == cand_hash:
+                            is_exact_duplicate = True
+                            can_submit_upload = False
+                            st.error(
+                                f"🛡️ **Anti-Duplikat Aktif:** File ini memiliki isi data yang **100% identik** dengan **`{existing_item['name']}`** (Tanggal BPR `{cand_date}`) yang sudah tersimpan di Google Drive. Upload diblokir agar tidak terjadi data ganda."
+                            )
+                        else:
+                            need_overwrite_confirm = True
+                            st.warning(
+                                f"⚠️ **Peringatan Tanggal Sudah Ada:** Data untuk tanggal **`{cand_date}`** sudah tersimpan di Google Drive (**`{existing_item['name']}`**), namun terdapat perbedaan isi data."
+                            )
+                            overwrite_checked = st.checkbox(
+                                f"Saya konfirmasi untuk menimpa (overwrite) data tanggal {cand_date} di Google Drive dengan file baru ini",
+                                key=f"confirm_overwrite_{cand_date}_{cand_hash[:8]}",
+                            )
+                            can_submit_upload = overwrite_checked
+
+            if st.button(
+                "🚀 Upload dan Convert File Excel",
+                type="primary",
+                disabled=(uploaded_excel is not None and not can_submit_upload),
+            ):
                 if uploaded_excel is None:
                     st.session_state.upload_feedback = (
                         "warning",
                         "Silakan pilih atau drag file Excel (.xlsx / .xls) terlebih dahulu sebelum menekan tombol **Upload dan Convert File Excel**.",
                     )
+                elif is_exact_duplicate:
+                    st.session_state.upload_feedback = (
+                        "error",
+                        "Upload dibatalkan karena file ini 100% duplikat dengan data yang sudah ada di Google Drive.",
+                    )
+                elif need_overwrite_confirm and not overwrite_checked:
+                    st.session_state.upload_feedback = (
+                        "warning",
+                        "Silakan centang kotak konfirmasi overwrite terlebih dahulu.",
+                    )
                 else:
-                    with st.spinner("Membaca Excel, mengonversi ke Parquet, dan menyimpan ke Google Drive..."):
+                    with st.spinner("Membaca Excel, membersihkan duplikat, mengonversi ke Parquet, dan menyimpan ke Google Drive..."):
                         try:
                             folder_id = extract_folder_id(st.secrets["BPR_SOURCE_FOLDER_ID"])
                             buf_xl = io.BytesIO(uploaded_excel.getvalue())
                             raw_xl_df, sheet_xl = parse_excel_or_csv_buffer(buf_xl, uploaded_excel.name)
                             clean_xl_df = standardize_bpr_dataframe(raw_xl_df)
+                            dup_cleaned = int(clean_xl_df.attrs.get("dup_rows_removed", 0))
                             bpr_date_str = extract_bpr_date_label(clean_xl_df)
+                            content_sha = compute_bpr_content_fingerprint(clean_xl_df)
                             pq_name = f"BPR_ALL _{bpr_date_str}.parquet"
                             pq_bytes = convert_df_to_parquet_bytes(clean_xl_df)
 
-                            save_status = upload_parquet_to_drive(folder_id, pq_name, pq_bytes)
+                            save_status = upload_parquet_to_drive(
+                                folder_id, bpr_date_str, pq_name, pq_bytes, content_sha
+                            )
                             list_bpr_parquet_catalog.clear()
                             load_bpr_file_by_id.clear()
                             build_trend_df.clear()
+                            get_cached_interswitch.clear()
+                            inspect_uploaded_excel_cached.clear()
 
-                            st.session_state.selected_bpr_date = bpr_date_str
+                            fresh_catalog = list_bpr_parquet_catalog(folder_id, _schema_v=SCHEMA_VERSION)
+                            latest_file_date = fresh_catalog[0]["bpr_date"] if fresh_catalog else bpr_date_str
+                            st.session_state.selected_bpr_date = latest_file_date
                             st.session_state.inter_df = None
                             st.session_state.cat_show_inter = False
                             st.session_state.trend_export_payload = None
                             st.session_state.ai_exec_state = None
+                            dup_msg = f" ({dup_cleaned:,} baris duplikat dibersihkan)" if dup_cleaned > 0 else ""
                             st.session_state.upload_feedback = (
                                 "success",
-                                f"File **`{uploaded_excel.name}`** ({len(clean_xl_df):,} baris, Sheet: `{sheet_xl}`) berhasil dikonversi menjadi **`{pq_name}`** dan **{save_status}**.",
+                                f"File **`{uploaded_excel.name}`** ({len(clean_xl_df):,} baris unik{dup_msg}, Sheet: `{sheet_xl}`) berhasil dikonversi menjadi **`{pq_name}`** dan **{save_status}**. Tanggal Analisis aktif: **`{latest_file_date}`**.",
                             )
                             st.rerun()
                         except Exception as conv_err:
@@ -1999,7 +2316,7 @@ if st.session_state.active_view == "Upload Data BPR":
                 st.error(fb_msg)
 
     with st.container(border=True):
-        st.markdown("**📂 Arsip File Parquet BPR di Google Drive**")
+        st.markdown("**📂 Arsip File Parquet BPR di Google Drive (Urut Tanggal Nama File • Unik Per Tanggal)**")
         if drive_error_msg is not None:
             st.warning(f"Koneksi Google Drive belum memuat file: {drive_error_msg}")
         elif not drive_catalog:
@@ -2007,7 +2324,7 @@ if st.session_state.active_view == "Upload Data BPR":
         else:
             cat_table = pd.DataFrame([
                 {
-                    "Tanggal BPR": item["bpr_date"],
+                    "Tanggal BPR (Nama File)": item["bpr_date"],
                     "Nama File": item["name"],
                     "Last Modified": item["modifiedTime"][:19].replace("T", " "),
                 }
@@ -2129,11 +2446,13 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                     key="tr_exp_grp",
                 )
 
-            selected_catalog = [
-                item for item in drive_catalog
-                if tr_start_date <= item["bpr_date"] <= tr_end_date
-            ]
-            selected_catalog = sorted(selected_catalog, key=lambda x: x["bpr_date"])
+            seen_dates = set()
+            selected_catalog = []
+            for item in sorted(drive_catalog, key=lambda x: x["bpr_date"]):
+                d_val = item["bpr_date"]
+                if tr_start_date <= d_val <= tr_end_date and d_val not in seen_dates:
+                    seen_dates.add(d_val)
+                    selected_catalog.append(item)
 
             act_c1, act_c2 = st.columns([3.8, 1.3])
             with act_c1:
@@ -2245,6 +2564,224 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                     payload["preview_df"], "Physical BP", payload["preview_colors"]
                 )
                 st.dataframe(styled_prev, hide_index=True, use_container_width=True)
+
+# ==============================================================================
+# 10B. MENU KHUSUS 3: HOW TO USE (PANDUAN PENGGUNAAN, KAMUS WARNA & STUDI KASUS)
+# ==============================================================================
+elif st.session_state.active_view == "How To Use":
+    tab_nav, tab_color, tab_cases = st.tabs([
+        "🧭 1. Panduan Navigasi & Fitur",
+        "🎨 2. Kamus Warna BPR & Rumus",
+        "💡 3. Studi Kasus Operasional (5 Case)",
+    ])
+
+    # --------------------------------------------------------------------------
+    # TAB 1: PANDUAN NAVIGASI & FITUR DASHBOARD
+    # --------------------------------------------------------------------------
+    with tab_nav:
+        with st.container(border=True):
+            st.markdown("### Alur Kerja Cepat (3 Langkah)")
+            g1, g2, g3 = st.columns(3)
+            with g1:
+                st.info(
+                    "**1️⃣ Pilih Tanggal & Scope Area**\n\n"
+                    "Buka **Executive Summary**, pilih **Tanggal Analisis** (otomatis menampilkan tanggal BPR terbaru), lalu saring **Lokasi**, **Wilayah**, **Depo**, **Kelompok Item**, atau **Kode Item**."
+                )
+            with g2:
+                st.info(
+                    "**2️⃣ Baca KPI, Tren & Klik Grafik**\n\n"
+                    "Cek angka **Availability (%)** dan arah grafik **Trend BPR**. Klik batang warna tertentu (misal **Black** atau **Dark Grey**) untuk memunculkan **Pop-up Top 10 Lokasi**."
+                )
+            with g3:
+                st.info(
+                    "**3️⃣ Eksekusi Interswitch / Export**\n\n"
+                    "Gunakan **✨ Generate AI Summary** untuk ringkasan otomatis, atau klik **⚡ Generate Interswitch** untuk mendapatkan rute transfer stok antar-Depo siap export ke Excel."
+                )
+
+        with st.container(border=True):
+            st.markdown("### Penjelasan Panel & Menu")
+            st.markdown(
+                """
+                * **Global Cross-Filter (Berlaku Lintas Menu):** Filter yang dipilih di bagian atas akan otomatis terbawa saat berpindah dari *Executive Summary* ke menu kategori (*Shortage Stock*, *On Stock*, *Excess Stock*, dll.). Klik tombol **Reset Filter** di pojok kanan atas untuk mengembalikan ke tampilan nasional.
+                  * **8 Klasifikasi Lokasi:** `LDC` (LDC, LDC-KP, LDC-LP), `LDC PPI`, `DEPO SPM` (Wilayah mengandung kode `90`), `MOR` (`MOR-MOR`), `PPI` (`EPPI01` / `ECOMMERCE PPI`), `DEPO UMUM`, `IA` (`MT`), dan `AGEN UMUM`.
+                  * **Pencarian Multi-SKU:** Pada kolom **Kode Item (SKU_ID)**, Anda dapat mengetik sebagian kode maupun beberapa kode sekaligus dipisahkan tanda koma (contoh: `7452, 7481, 8102`).
+                * **4 Kartu KPI Utama:** Menampilkan jumlah **Unique SKU**, serta total **Norm (KRT)**, **Stock (KRT)**, **GIT Transfer (KRT)**, dan **Availability (%)** untuk gabungan *LDC + Depo + Agen*, khusus *LDC*, dan khusus *DEPO Umum & SPM*.
+                * **Trend BPR (7 Hari & 30 Hari MTD):** Memantau pergerakan historis hingga Tanggal Analisis yang dipilih. Metrik dapat diganti antara **Komposisi BPR Color (%)**, **Stock**, **Norm**, dan **Availability Stock**.
+                * **✨ AI Executive Summary & Rekomendasi:** Menghasilkan 4 poin ringkasan dan prioritas tindakan berbasis AI yang 100% dinamis mengikuti filter aktif.
+                * **▶️ Auto-Slide (Mode TV / Monitor Briefing):** Masuk ke tampilan layar penuh (*Full Screen*) yang memutar otomatis tampilan `ALL → LDC → DEPO UMUM → DEPO SPM → AGEN UMUM` setiap 20 detik.
+                * **Download Excel Tren BPR:** Menarik gabungan data historis multi-tanggal ke dalam 1 file `.xlsx` ber-styling. Klik **🚀 Submit & Export** untuk memproses penarikan data sesuai rentang tanggal yang dipilih.
+                * **Upload Data BPR:** Khusus admin (dilindungi password) untuk mengunggah file Excel BPR harian dan mengonversinya otomatis menjadi file Parquet di Google Drive dengan **pagar anti-duplikat**.
+                """
+            )
+
+    # --------------------------------------------------------------------------
+    # TAB 2: KAMUS WARNA BPR & RUMUS PERHITUNGAN
+    # --------------------------------------------------------------------------
+    with tab_color:
+        with st.container(border=True):
+            st.markdown("### Standar Warna Physical BP (`Stock / Norm`)")
+            st.caption(
+                "Catatan Sistem: Baris dengan kondisi **Norm = 0 dan Stock = 0** otomatis dikecualikan dari perhitungan grafik & tabel agar tidak mendistorsi persentase."
+            )
+
+            color_defs = [
+                ("Black", "≤ 1%", "Shortage Stock", "Stockout total / nyaris habis. Prioritas tertinggi pengisian stok (Interswitch / DO)."),
+                ("Green", "> 1% – < 33%", "Shortage Stock", "Stok kritis (zona hijau BPR). Segera siapkan replenishment sebelum jatuh ke Black."),
+                ("Yellow", "33% – < 66%", "On Stock", "Stok menengah, aman untuk operasional jangka pendek namun perlu dipantau."),
+                ("Red", "66% – 100%", "On Stock", "Stok sehat dan mendekati target Norm ideal."),
+                ("Blue", "> 100% – < 133%", "On Stock", "Stok optimal sedikit di atas Norm (batas aman penyangga donor Interswitch)."),
+                ("LightBrown", "133% – < 167%", "Excess Stock", "Mulai berlebih. Kelebihan di atas 133% Norm dapat didonorkan lewat Interswitch."),
+                ("Brown", "167% – 200%", "Excess Stock", "Overstock tinggi. Tahan pengiriman baru dan prioritaskan distribusi keluar."),
+                ("DarkGrey", "> 200%", "Excess Stock", "Overstock ekstrem (>2x Norm). Evaluasi alokasi dan cek potensi slow-moving."),
+                ("Tosca", "Norm = 0, Stock > 0", "Undefined Stock", "Ada fisik stok di gudang tetapi nilai Norm belum diset / 0."),
+                ("Moss", "Label [PO] pada Nama SKU", "Discontinuing Stock", "Produk Phase-Out ([PO]). Dihitung berdasarkan total fisik stok tanpa rasio Norm."),
+            ]
+
+            rows_html = []
+            for c_key, rng_txt, menu_grp, desc_txt in color_defs:
+                disp_name = LABEL.get(c_key, c_key)
+                bg_hex = COLORS[c_key]
+                fg_hex = FONTS[c_key]
+                badge_html = (
+                    f"<span style='background:{bg_hex}; color:{fg_hex}; font-weight:700; "
+                    f"padding:3px 10px; border-radius:6px; display:inline-block; min-width:105px; text-align:center;'>"
+                    f"{disp_name}</span>"
+                )
+                rows_html.append(
+                    f"<tr>"
+                    f"<td>{badge_html}</td>"
+                    f"<td><b>{rng_txt}</b></td>"
+                    f"<td>{menu_grp}</td>"
+                    f"<td>{desc_txt}</td>"
+                    f"</tr>"
+                )
+
+            table_html = f"""
+            <table class="guide-table">
+                <thead>
+                    <tr>
+                        <th style="width:15%;">Warna BPR</th>
+                        <th style="width:18%;">Range Physical BP</th>
+                        <th style="width:18%;">Kategori Menu</th>
+                        <th style="width:49%;">Arti Operasional & Tindak Lanjut</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {''.join(rows_html)}
+                </tbody>
+            </table>
+            """
+            st.markdown(table_html, unsafe_allow_html=True)
+
+        with st.container(border=True):
+            st.markdown("### Rumus Metrik Utama di Dashboard")
+            f1, f2 = st.columns(2)
+            with f1:
+                st.markdown(
+                    """
+                    * **Availability Stock (%):**
+                      $$\\text{Availability} = \\frac{\\text{Total Stock}}{\\text{Total Norm}} \\times 100\\%$$
+                    * **Qty Shortage / Net Gap (KRT):**
+                      $$\\text{Qty Shortage} = \\max(0,\\; \\text{Norm} - \\text{Stock} - \\text{GIT Transfer})$$
+                      *(Memperhitungkan barang yang sudah dalam perjalanan agar tidak terjadi double order).*
+                    """
+                )
+            with f2:
+                st.markdown(
+                    """
+                    * **Qty Excess (KRT):**
+                      $$\\text{Qty Excess} = \\max(0,\\; \\text{Stock} - \\text{Norm})$$
+                    * **Kuota Donor Interswitch (Depo-to-Depo):**
+                      $$\\text{Kuota Donor} = \\max(0,\\; \\text{Stock} - (133\\% \\times \\text{Norm}))$$
+                      *(Depo pengirim dijamin tetap menyisakan stok minimal **133% Norm / zona Blue** setelah mengirim).*
+                    """
+                )
+
+    # --------------------------------------------------------------------------
+    # TAB 3: STUDI KASUS OPERASIONAL (CONTOH CASE NYATA)
+    # --------------------------------------------------------------------------
+    with tab_cases:
+        with st.container(border=True):
+            st.markdown("#### 📌 Case 1: Depo Status `Black` (Stockout) — Kapan Harus Interswitch vs Kapan Cukup Tunggu GIT?")
+            st.markdown(
+                """
+                <div class="guide-case-box">
+                <b>Situasi di Dashboard:</b><br>
+                Anda memfilter <b>Wilayah: JATIM SELATAN</b> dan melihat pada tabel <b>Top 10 Shortage Stock at Depo & Agen</b> terdapat dua item kritis:
+                <ul>
+                    <li><b>SKU A</b> di DP Malang: Norm = <code>1,000 KRT</code>, Stock = <code>0 KRT</code> (<b>Black</b>), GIT Transfer = <code>950 KRT</code>.</li>
+                    <li><b>SKU B</b> di DP Malang: Norm = <code>800 KRT</code>, Stock = <code>20 KRT</code> (<b>Green</b>), GIT Transfer = <code>0 KRT</code>.</li>
+                </ul>
+                <b>Cara Membaca & Tindakan:</b><br>
+                1. Untuk <b>SKU A</b>, meskipun stok fisik <code>0 KRT</code>, kolom <b>GIT Transfer</b> menunjukkan <code>950 KRT</code> sedang dalam perjalanan (Net Gap hanya <code>50 KRT</code>). Fokus tim cukup memantau estimasi tiba truk agar segera bongkar.<br>
+                2. Untuk <b>SKU B</b>, <b>GIT Transfer = 0 KRT</b> (tidak ada suplai masuk). Klik tombol <b>⚡ Generate Interswitch</b> (atau klik batang <b>Black / Green</b> pada grafik lalu klik <i>Generate Interswitch</i>). Sistem akan otomatis mencarikan Depo lain yang memiliki stok <code>&gt; 133% Norm</code> dengan urutan: <b>Prioritas 1 (Wilayah yang Sama)</b> lalu <b>Prioritas 2 (Beda Wilayah dalam 1 Provinsi Jawa Timur)</b>.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with st.container(border=True):
+            st.markdown("#### 📌 Case 2: Membedakan Masalah Suplai Pabrik vs Bottleneck Distribusi LDC → Depo")
+            st.markdown(
+                """
+                <div class="guide-case-box">
+                <b>Situasi di Dashboard:</b><br>
+                Pada 4 Kartu KPI di halaman <b>Executive Summary</b>, terlihat kartu <b>LDC (KRT)</b> memiliki Availability <b>118.5% (Biru)</b>, sedangkan kartu <b>DEPO Umum & SPM (KRT)</b> turun menjadi <b>54.2% (Kuning/Merah)</b> dan grafik <b>Trend BPR</b> menunjukkan proporsi warna <b>Black & Green</b> naik selama 4 hari berturut-turut.<br><br>
+                <b>Cara Membaca & Tindakan:</b><br>
+                1. Kondisi ini menandakan <b>stok barang sebenarnya tersedia di LDC</b>, namun terjadi hambatan pengiriman/alokasi dari LDC menuju Depo.<br>
+                2. Buka menu <b>Shortage Stock</b>, filter <b>Lokasi: DEPO UMUM</b>, lalu export ke Excel sebagai daftar prioritas pembuatan DO/pengiriman segera dari LDC.<br>
+                3. Sebaliknya, jika kartu <b>LDC (KRT)</b> juga rendah (misal <code>&lt; 65%</code>), maka masalah berada di hulu dan perlu segera dieskalasikan ke tim Supply Planning / PPIC.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with st.container(border=True):
+            st.markdown("#### 📌 Case 3: Mengendalikan Overstock (`Brown` / `Dark Grey`) & Mencegah Double Supply")
+            st.markdown(
+                """
+                <div class="guide-case-box">
+                <b>Situasi di Dashboard:</b><br>
+                Anda membuka menu <b>Excess Stock</b> dan menemukan DP Bandung memiliki <b>SKU C</b> dengan Norm = <code>500 KRT</code>, Stock = <code>1,250 KRT</code> (<b>250% — Dark Grey</b>), namun di kolom <b>GIT Transfer</b> masih tercatat <code>300 KRT</code>.<br><br>
+                <b>Cara Membaca & Tindakan:</b><br>
+                1. Jika <code>300 KRT</code> GIT tersebut masuk, stok DP Bandung akan membengkak menjadi <code>1,550 KRT</code> (<code>310% Norm</code>).<br>
+                2. Klik <b>⚡ Generate Interswitch</b> di halaman <i>Excess Stock</i> untuk menyalurkan kelebihan stok DP Bandung ke Depo lain di Provinsi Jawa Barat yang berstatus <i>Black/Green</i>.<br>
+                3. Sistem menghitung maksimal stok yang boleh dikirim dari DP Bandung sebesar <code>1,250 - (133% × 500) = 585 KRT</code>, sehingga DP Bandung tetap aman di zona <b>Blue (133% Norm)</b> setelah transfer dilakukan.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with st.container(border=True):
+            st.markdown("#### 📌 Case 4: Menyikapi `Undefined Stock (Tosca)` vs `Discontinuing Stock (Hijau Lumut / [PO])`")
+            st.markdown(
+                """
+                <div class="guide-case-box">
+                <b>Situasi di Dashboard:</b><br>
+                Pada grafik batang BPR Color muncul bar berwarna <b>Tosca</b> dan <b>Hijau Lumut</b>.<br><br>
+                <b>Cara Membaca & Tindakan:</b><br>
+                1. <b>Tosca (Undefined Stock):</b> Terjadi ketika gudang memiliki fisik stok (<code>Stock &gt; 0</code>), tetapi angka <code>Norm = 0</code>. Buka menu <b>Undefined Stock</b>, export datanya, lalu koordinasikan dengan tim Master Data / Demand Planning untuk mengecek apakah SKU tersebut produk baru yang belum didaftarkan Norm-nya atau stok retur/salah lokasi.<br>
+                2. <b>Hijau Lumut (Discontinuing Stock):</b> Merupakan item yang mengandung tag <code>[PO]</code> (<i>Phase-Out</i>). Item ini tidak dihitung rasio Norm-nya karena targetnya adalah <b>menghabiskan sisa stok (clearance)</b> sebelum kedaluwarsa. Pantau menu <b>Discontinuing Stock</b> untuk mendorong program habiskan stok di titik-titik yang masih menyimpan qty besar.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with st.container(border=True):
+            st.markdown("#### 📌 Case 5: Audit Data di `Unknown Data` & Tarik Laporan Mingguan di `Download Excel Tren BPR`")
+            st.markdown(
+                """
+                <div class="guide-case-box">
+                <b>Situasi di Dashboard:</b><br>
+                Anda ingin menyiapkan bahan evaluasi mingguan (Senin–Minggu) untuk rapat wilayah dan memastikan tidak ada data lokasi yang terlewat.<br><br>
+                <b>Cara Membaca & Tindakan:</b><br>
+                1. Cek menu <b>Unknown Data</b> terlebih dahulu untuk melihat apakah ada baris dengan <i>Wilayah kosong</i>, <i>Group Item kosong</i>, atau <i>Location Type tidak dikenal</i> (kolom <b>Reason</b> menjelaskan penyebab spesifik tiap baris).<br>
+                2. Buka menu <b>Download Excel Tren BPR</b>, tentukan <b>Start Date</b> dan <b>End Date</b>, pilih <b>Wilayah / Depo</b> Anda, lalu klik tombol <b>🚀 Submit & Export</b>.<br>
+                3. Setelah preview 10 baris muncul, klik <b>📥 Download File Excel</b> untuk mengunduh seluruh riwayat pergerakan stok harian lengkap dengan warna BPR-nya.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
 # ==============================================================================
 # 11. HALAMAN ANALISIS UTAMA (GLOBAL CROSS-FILTER + VIEW CONTENT)
@@ -2419,6 +2956,7 @@ else:
         popup_is_showing = True
         open_bpr_drilldown_popup(
             df_scope=df,
+            active_meta_info=active_meta,
             df_full_all=raw_loaded_df,
             active_color=st.session_state.popup_color,
             scope_title=st.session_state.popup_scope_title,
@@ -2868,6 +3406,16 @@ else:
                 if gen_ai_clicked:
                     with st.spinner("Gemini sedang menganalisis KPI, tren, dan rekomendasi replenishment..."):
                         try:
+                            if active_meta is not None:
+                                all_inter_cached = get_cached_interswitch(
+                                    active_meta["id"],
+                                    active_meta["name"],
+                                    active_meta["modifiedTime"],
+                                    _schema_v=SCHEMA_VERSION,
+                                )
+                            else:
+                                all_inter_cached = run_interswitch_2tier(raw_loaded_df)
+
                             prompt_str = build_ai_executive_prompt(
                                 bpr_date=st.session_state.selected_bpr_date or "-",
                                 filter_summary=filter_desc,
@@ -2885,13 +3433,16 @@ else:
                                 trend_df=trend_df,
                                 ldc_df=ldc_df,
                                 depo_agen_df=depo_agen_df,
+                                all_inter_df=all_inter_cached,
                                 raw_full_df=raw_loaded_df,
                                 active_wilayah=wil_list,
                                 active_depo=depo_list,
                                 active_kelompok=kel_list,
                                 active_sku_q=sku_q,
                             )
-                            ai_text = generate_gemini_summary_text(prompt_str)
+                            ai_text = generate_gemini_summary_cached(
+                                prompt_str, _schema_v=SCHEMA_VERSION
+                            )
                             st.session_state.ai_exec_state = {
                                 "sig": filter_sig,
                                 "text": ai_text,
@@ -3181,7 +3732,15 @@ else:
 
         if supports_interswitch and st.session_state.cat_show_inter:
             with st.container(border=True):
-                all_inter = run_interswitch_2tier(raw_loaded_df)
+                if active_meta is not None:
+                    all_inter = get_cached_interswitch(
+                        active_meta["id"],
+                        active_meta["name"],
+                        active_meta["modifiedTime"],
+                        _schema_v=SCHEMA_VERSION,
+                    )
+                else:
+                    all_inter = run_interswitch_2tier(raw_loaded_df)
 
                 if st.session_state.ms_depo:
                     scope_label = ", ".join(st.session_state.ms_depo)
@@ -3266,7 +3825,16 @@ else:
                 )
             with ic2:
                 if st.button("⚡ Generate", type="primary", use_container_width=True, disabled=raw_loaded_df.empty):
-                    full_inter = run_interswitch_2tier(raw_loaded_df)
+                    if active_meta is not None:
+                        full_inter = get_cached_interswitch(
+                            active_meta["id"],
+                            active_meta["name"],
+                            active_meta["modifiedTime"],
+                            _schema_v=SCHEMA_VERSION,
+                        )
+                    else:
+                        full_inter = run_interswitch_2tier(raw_loaded_df)
+
                     if not full_inter.empty:
                         if st.session_state.ms_wilayah:
                             full_inter = full_inter[
