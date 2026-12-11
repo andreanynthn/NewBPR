@@ -16,7 +16,7 @@ from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 # 1. KONFIGURASI GLOBAL, SAKLAR MENU, LOGO & PALET WARNA
 # ==============================================================================
 OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
-SCHEMA_VERSION = "v5_ui_auth_git"
+SCHEMA_VERSION = "v6_stacked_logo_fix"
 
 # Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
 SHOW_STANDALONE_INTERSWITCH_MENU = False
@@ -177,26 +177,36 @@ st.markdown(
 
 
 def get_expected_upload_password() -> str:
-    """Mengambil password otorisasi upload BPR dari Streamlit Secrets (fallback default: OT2026)."""
+    """Membaca password otorisasi dari top-level Secrets maupun di dalam section seperti [gcp_oauth]."""
     try:
-        if "UPLOAD_PASSWORD" in st.secrets:
-            return str(st.secrets["UPLOAD_PASSWORD"]).strip()
-        if "gcp_oauth" in st.secrets and "upload_password" in st.secrets["gcp_oauth"]:
-            return str(st.secrets["gcp_oauth"]["upload_password"]).strip()
+        for key_name in ("UPLOAD_PASSWORD", "upload_password"):
+            if key_name in st.secrets:
+                val = str(st.secrets[key_name]).strip()
+                if val:
+                    return val
+
+        for sec_key in st.secrets:
+            sec_val = st.secrets[sec_key]
+            if isinstance(sec_val, dict) or hasattr(sec_val, "__contains__"):
+                for key_name in ("UPLOAD_PASSWORD", "upload_password"):
+                    if key_name in sec_val:
+                        val = str(sec_val[key_name]).strip()
+                        if val:
+                            return val
     except Exception:
         pass
     return "OT2026"
 
 
 def render_page_header_with_logo(title_text: str, subtitle_text: str):
-    """Menampilkan logo OT di setiap header menu dengan kontras bersih."""
+    """Menampilkan logo OT ukuran besar di setiap header menu."""
     st.markdown(
         f"""
-        <div style="display:flex; align-items:center; gap:14px; margin-bottom:2px;">
-            <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:40px; width:auto; object-fit:contain; border-radius:6px; background:rgba(255,255,255,0.9); padding:3px 6px;" />
+        <div style="display:flex; align-items:center; gap:16px; margin-bottom:4px;">
+            <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:62px; width:auto; object-fit:contain; border-radius:8px; background:rgba(255,255,255,0.95); padding:2px 6px; box-shadow:0 1px 4px rgba(0,0,0,0.12);" />
             <div>
-                <div style="font-size:1.75rem; font-weight:700; line-height:1.2; color:var(--text-color);">{title_text}</div>
-                <div style="font-size:0.86rem; opacity:0.82; color:var(--text-color);">{subtitle_text}</div>
+                <div style="font-size:1.85rem; font-weight:700; line-height:1.18; color:var(--text-color);">{title_text}</div>
+                <div style="font-size:0.88rem; opacity:0.82; color:var(--text-color); margin-top:2px;">{subtitle_text}</div>
             </div>
         </div>
         """,
@@ -615,7 +625,7 @@ def apply_location_cross_filters(
 def build_7day_trend_df(
     catalog: list, target_date: str, sel_lokasi: list, sel_wilayah: list, sel_depo: list
 ) -> pd.DataFrame:
-    """Menyusun data tren 7 hari terakhir (Norm, Stock, dan Availability Stock %) sesuai filter aktif."""
+    """Menyusun data tren 7 hari terakhir (Norm, Stock, Availability %, dan Komposisi % tiap Warna BPR)."""
     eligible = [item for item in catalog if item["bpr_date"] <= target_date]
     eligible_asc = sorted(eligible, key=lambda x: x["bpr_date"])[-7:]
 
@@ -634,12 +644,23 @@ def build_7day_trend_df(
             s_val = float(sub["Stock"].sum())
             avail_val = (s_val / n_val * 100.0) if n_val > 0 else 0.0
 
-            rows.append({
+            active_sub = sub[~sub["_excluded"]]
+            total_pts = int(len(active_sub))
+
+            row_dict = {
                 "Tanggal": item["bpr_date"],
                 "Norm": n_val,
                 "Stock": s_val,
                 "Availability": avail_val,
-            })
+                "Total_Titik": total_pts,
+            }
+            for c in ORDER:
+                cnt_c = int((active_sub["_color"] == c).sum()) if total_pts > 0 else 0
+                pct_c = (cnt_c / total_pts * 100.0) if total_pts > 0 else 0.0
+                row_dict[f"cnt_{c}"] = cnt_c
+                row_dict[f"pct_{c}"] = pct_c
+
+            rows.append(row_dict)
         except Exception:
             continue
 
@@ -1331,16 +1352,16 @@ else:
     st.session_state.selected_bpr_date = None
 
 # ==============================================================================
-# 7. SIDEBAR NAVIGASI (DENGAN LOGO OT)
+# 7. SIDEBAR NAVIGASI (DENGAN LOGO OT LEBIH BESAR)
 # ==============================================================================
 with st.sidebar:
     st.markdown(
         f"""
-        <div style="display:flex; align-items:center; gap:10px; margin-bottom:4px;">
-            <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:34px; width:auto; object-fit:contain; border-radius:6px; background:rgba(255,255,255,0.92); padding:2px 5px;" />
+        <div style="display:flex; align-items:center; gap:12px; margin-bottom:4px;">
+            <img src="{OT_LOGO_URL}" alt="OT Logo" style="height:46px; width:auto; object-fit:contain; border-radius:7px; background:rgba(255,255,255,0.95); padding:2px 5px; box-shadow:0 1px 3px rgba(0,0,0,0.12);" />
             <div>
-                <div style="font-size:1.05rem; font-weight:700; line-height:1.15; color:var(--text-color);">OT REPLENISHMENT</div>
-                <div style="font-size:0.75rem; opacity:0.8; color:var(--text-color);">UPA Inventory Intelligence</div>
+                <div style="font-size:1.08rem; font-weight:700; line-height:1.15; color:var(--text-color);">OT REPLENISHMENT</div>
+                <div style="font-size:0.76rem; opacity:0.8; color:var(--text-color);">UPA Inventory Intelligence</div>
             </div>
         </div>
         """,
@@ -1364,18 +1385,18 @@ with st.sidebar:
         st.rerun()
 
 # ==============================================================================
-# 8. HEADER (DENGAN LOGO OT), OTORISASI UPLOAD BPR & CROSS-FILTER BAR
+# 8. HEADER (DENGAN LOGO OT BESAR), OTORISASI UPLOAD BPR & CROSS-FILTER BAR
 # ==============================================================================
 col_title, col_reset = st.columns([5, 1])
 with col_title:
     date_badge = f" • Tanggal BPR: <b>{st.session_state.selected_bpr_date}</b>" if st.session_state.selected_bpr_date else ""
     render_page_header_with_logo(
         st.session_state.active_view,
-        f"BPR Inventory Intelligence & Replenishment Simulation{date_badge}",
+        f"BPR Inventory Intelligence & Replenishment{date_badge}",
     )
 with col_reset:
+    # Reset Filter tetap mempertahankan menu aktif saat ini (tidak melempar balik ke Executive Summary)
     if st.button("Reset Filter", use_container_width=True):
-        st.session_state.active_view = "Executive Summary"
         st.session_state.popup_trigger = False
         st.session_state.popup_dest = None
         st.session_state.popup_show_inter = False
@@ -1407,7 +1428,7 @@ with st.container(border=True):
             )
         with auth_c3:
             if st.button("🔓 Buka Akses Upload", type="primary", use_container_width=True):
-                if pwd_input == get_expected_upload_password():
+                if pwd_input.strip() == get_expected_upload_password():
                     st.session_state.upload_authorized = True
                     st.session_state.upload_feedback = None
                     st.rerun()
@@ -1622,12 +1643,19 @@ if st.session_state.popup_trigger and st.session_state.popup_color and st.sessio
 # ==============================================================================
 def render_single_trend_chart(trend_df: pd.DataFrame):
     with st.container(border=True):
-        th1, th2 = st.columns([3.5, 1.5])
+        th1, th2 = st.columns([3.3, 1.7])
         with th1:
             st.markdown("**Trend 7 Hari Terakhir**")
             st.caption("Pergerakan 7 hari terakhir hingga Tanggal Analisis sesuai filter Lokasi, Wilayah, dan Depo aktif.")
         with th2:
-            metric_opts = ["Stock", "Norm", "Availability Stock (Stock / Norm)"]
+            metric_opts = [
+                "Stock",
+                "Norm",
+                "Availability Stock (Stock / Norm)",
+                "Komposisi BPR Color (%)",
+            ]
+            if st.session_state.trend_metric not in metric_opts:
+                st.session_state.trend_metric = "Stock"
             selected_metric = st.selectbox(
                 "Pilih Metrik Tren",
                 options=metric_opts,
@@ -1642,6 +1670,65 @@ def render_single_trend_chart(trend_df: pd.DataFrame):
             st.info("Belum ada data historis untuk menampilkan grafik tren 7 hari.")
             return
 
+        # Mode 4: 100% Stacked Bar Chart untuk Tren % Titik Warna BPR
+        if selected_metric == "Komposisi BPR Color (%)":
+            fig_stack = go.Figure()
+            for c in ORDER:
+                disp_c = LABEL.get(c, c)
+                pct_series = trend_df[f"pct_{c}"]
+                cnt_series = trend_df[f"cnt_{c}"]
+                # Tampilkan label % di dalam batang hanya jika >= 5% agar tidak bertumpuk
+                text_labels = [f"{p:.1f}%" if p >= 5.0 else "" for p in pct_series]
+                custom_data = list(zip(cnt_series, trend_df["Total_Titik"]))
+
+                fig_stack.add_trace(
+                    go.Bar(
+                        x=trend_df["Tanggal"],
+                        y=pct_series,
+                        name=disp_c,
+                        text=text_labels,
+                        textposition="inside",
+                        insidetextanchor="middle",
+                        textfont=dict(color=FONTS[c], size=11, family="sans-serif"),
+                        marker=dict(
+                            color=COLORS[c],
+                            line=dict(color="rgba(255,255,255,0.35)", width=0.8),
+                        ),
+                        customdata=custom_data,
+                        hovertemplate=(
+                            f"<b>{disp_c}</b><br>"
+                            "Tanggal: %{x}<br>"
+                            "Proporsi: %{y:.1f}% (%{customdata[0]:,} dari %{customdata[1]:,} titik)"
+                            "<extra></extra>"
+                        ),
+                    )
+                )
+
+            fig_stack.update_layout(
+                barmode="stack",
+                height=310,
+                margin=dict(t=24, b=10, l=10, r=10),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=1.02,
+                    xanchor="left",
+                    x=0,
+                    font=dict(size=11),
+                ),
+                xaxis=dict(type="category", showgrid=False),
+                yaxis=dict(
+                    range=[0, 100],
+                    ticksuffix="%",
+                    gridcolor="rgba(128,128,128,0.22)",
+                ),
+            )
+            st.plotly_chart(fig_stack, use_container_width=True, key="single_trend_7d_stacked")
+            return
+
+        # Mode 1 - 3: Line Chart (Stock / Norm / Availability Stock)
         if selected_metric == "Stock":
             y_vals = trend_df["Stock"]
             text_vals = [f"{v:,.0f}" for v in y_vals]
@@ -1877,7 +1964,7 @@ if st.session_state.active_view == "Executive Summary":
     with k4:
         render_compact_kpi_card("DEPO Umum & SPM (KRT)", norm_d, stock_d, git_d)
 
-    # 1 Line Chart Tren 7 Hari dengan Filter Stock / Norm / Availability Stock
+    # Trend 7 Hari Terakhir (Stock / Norm / Availability Stock / Komposisi BPR Color %)
     trend_7d_df = (
         build_7day_trend_df(
             drive_catalog,
