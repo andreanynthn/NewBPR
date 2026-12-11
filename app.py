@@ -17,7 +17,7 @@ from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 # 1. KONFIGURASI GLOBAL, SAKLAR MENU, LOGO & PALET WARNA
 # ==============================================================================
 OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
-SCHEMA_VERSION = "v7_autoslide_trend_export"
+SCHEMA_VERSION = "v8_interswitch_orig_stock"
 
 # Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
 SHOW_STANDALONE_INTERSWITCH_MENU = False
@@ -541,7 +541,6 @@ def load_bpr_file_by_id(file_id: str, fname: str, mod_time: str, _schema_v: str 
 
     df = standardize_bpr_dataframe(raw_df)
 
-    # Pastikan kolom BPRDate terisi tanggal dari nama file jika kosong
     fallback_date = parse_date_from_filename(fname) or ""
     if "BPRDate" not in df.columns:
         df["BPRDate"] = fallback_date
@@ -830,8 +829,8 @@ def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
     Simulasi Interswitch Depo-to-Depo:
     - Prioritas 1: Wilayah yang Sama
     - Prioritas 2: Beda Wilayah (1 Provinsi yang sama, misal JABAR SELATAN <-> JABAR UTARA)
-    - Donor: Stock > 133% Norm (mempertahankan minimal 133% Norm)
-    - Receiver: Black -> Green (mengisi maksimal 100% Norm setelah memperhitungkan GIT Transfer)
+    - Stock Pengirim & Stock Tujuan ditampilkan sesuai stok BPR awal (tidak berkurang per baris),
+      namun total Suggest Interswitch per pengirim tetap dibatasi <= Excess (Stock - 133% Norm).
     """
     df_all = ensure_bpr_schema(df_all)
     if df_all.empty:
@@ -910,10 +909,10 @@ def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
                     if qty <= 0:
                         continue
 
-                    sender_before = d_obj["curr_stock"]
-                    sender_after = sender_before - qty
-                    receiver_before = t_obj["curr_stock"]
-                    receiver_after = receiver_before + qty
+                    sender_orig = d["Stock"]
+                    sender_after = d_obj["curr_stock"] - qty
+                    receiver_orig = t["Stock"]
+                    receiver_after = t_obj["curr_stock"] + qty
 
                     recs.append({
                         "_tier_order": tier_idx,
@@ -924,17 +923,17 @@ def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
                         "Wilayah Pengirim": d["Wilayah"],
                         "Depo Pengirim": d["Destination"],
                         "Norm Pengirim": d["Norm"],
-                        "Stock Pengirim": sender_before,
+                        "Stock Pengirim": sender_orig,
                         "GIT Transfer Pengirim": d["GIT Transfer"],
-                        "senderBefore": bp_color_calc(sender_before, d["Norm"]),
+                        "senderBefore": bp_color_calc(sender_orig, d["Norm"]),
                         "senderAfter": bp_color_calc(sender_after, d["Norm"]),
                         "Wilayah Tujuan": t["Wilayah"],
                         "Depo Tujuan": t["Destination"],
-                        "receiverBefore": bp_color_calc(receiver_before, t["Norm"]),
+                        "receiverBefore": bp_color_calc(receiver_orig, t["Norm"]),
                         "receiverAfter": bp_color_calc(receiver_after, t["Norm"]),
                         "Suggest Interswitch": qty,
                         "Norm Tujuan": t["Norm"],
-                        "Stock Tujuan": receiver_before,
+                        "Stock Tujuan": receiver_orig,
                         "GIT Transfer Tujuan": t["GIT Transfer"],
                     })
 
@@ -1662,7 +1661,6 @@ if st.session_state.active_view == "Upload Data BPR":
             else:
                 st.error(fb_msg)
 
-    # Tampilkan daftar file Parquet yang sudah tersedia di Google Drive
     with st.container(border=True):
         st.markdown("**📂 Arsip File Parquet BPR di Google Drive**")
         if drive_error_msg is not None:
@@ -1719,7 +1717,6 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
                     key="tr_exp_sku",
                 )
 
-            # Muat gabungan data dari Start Date s/d End Date
             selected_catalog = [
                 item for item in drive_catalog
                 if tr_start_date <= item["bpr_date"] <= tr_end_date
@@ -1740,7 +1737,6 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
 
             range_df = pd.concat(frames, ignore_index=True) if frames else create_empty_bpr_df()
 
-            # Cross-filtering 4 kolom: Wilayah -> Depo -> Kelompok Item -> Group Item
             r2_c1, r2_c2, r2_c3, r2_c4 = st.columns(4)
 
             wil_opts_tr = sorted([w for w in range_df["Wilayah"].unique() if str(w).strip() != ""]) if not range_df.empty else []
@@ -1786,7 +1782,6 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
             if not sub_tr.empty and str(tr_sku_search or "").strip():
                 sub_tr = sub_tr[match_sku_search(sub_tr["SKU_ID"], tr_sku_search)].copy()
 
-            # Kecualikan baris Norm=0 & Stock=0 agar data tren bersih
             export_trend_df = sub_tr[~sub_tr["_excluded"]].copy() if not sub_tr.empty else create_empty_bpr_df()
 
             st.divider()
@@ -1830,7 +1825,6 @@ elif st.session_state.active_view == "Download Excel Tren BPR":
 # 11. HALAMAN ANALISIS UTAMA (GLOBAL CROSS-FILTER + VIEW CONTENT)
 # ==============================================================================
 else:
-    # Muat raw dataset sesuai Tanggal Analisis yang dipilih
     if drive_error_msg is not None:
         raw_loaded_df = create_empty_bpr_df()
         active_meta = None
@@ -1853,7 +1847,6 @@ else:
             raw_loaded_df = create_empty_bpr_df()
             st.error(f"Gagal memuat file `{active_meta['name']}`: {load_err}")
 
-    # Banner status Auto-Slide jika aktif di Executive Summary
     if is_exec_view and st.session_state.auto_slide_active:
         curr_idx = st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)
         curr_slide_loc = SLIDE_SEQUENCE[curr_idx]
@@ -1862,11 +1855,6 @@ else:
             unsafe_allow_html=True,
         )
 
-    # ==========================================================================
-    # GLOBAL CROSS-FILTER BAR (2 BARIS RAPI):
-    # Baris 1: Tanggal Analisis | Lokasi (Multi) | Wilayah (Multi) | Depo (Multi)
-    # Baris 2: Kelompok Item (Multi) | Kode Item / SKU_ID (Search Bar)
-    # ==========================================================================
     with st.container(border=True):
         f_col1, f_col2, f_col3, f_col4 = st.columns([1.05, 1.35, 1.25, 1.35])
 
@@ -1917,7 +1905,6 @@ else:
                 )
                 effective_lokasi = st.session_state.ms_lokasi
 
-        # Cross-filtering Tahap 1: Wilayah mengikuti Lokasi
         df_step1 = (
             raw_loaded_df[raw_loaded_df["_loc_group"].isin(effective_lokasi)]
             if (not raw_loaded_df.empty and effective_lokasi)
@@ -1938,7 +1925,6 @@ else:
                 placeholder="Semua Wilayah",
             )
 
-        # Cross-filtering Tahap 2: Depo mengikuti Lokasi + Wilayah
         df_step2 = (
             df_step1[df_step1["Wilayah"].isin(st.session_state.ms_wilayah)]
             if (not df_step1.empty and st.session_state.ms_wilayah)
@@ -1959,13 +1945,11 @@ else:
                 placeholder="Semua Depo",
             )
 
-        # Baris 2 Filter: Kelompok Item (Multi-Select) & Kode Item / SKU_ID (Search Bar)
         df_step3 = (
             df_step2[df_step2["Destination"].isin(st.session_state.ms_depo)]
             if (not df_step2.empty and st.session_state.ms_depo)
             else df_step2
         )
-        # Jika search SKU diisi, opsi Kelompok Item juga ikut menyesuaikan
         df_for_kelompok = (
             df_step3[match_sku_search(df_step3["SKU_ID"], st.session_state.search_sku)]
             if (not df_step3.empty and str(st.session_state.search_sku).strip())
@@ -2007,7 +1991,6 @@ else:
                 f"Menampilkan Tanggal Analisis **`{active_meta['bpr_date']}`** • Sumber: **`{active_meta['name']}`** ({len(raw_loaded_df):,} baris, Sheet: `{sheet_name}`) • Filter Lokasi: **`{loc_txt}`**."
             )
 
-    # Terapkan seluruh cross-filter ke dataset aktif
     df = apply_all_cross_filters(
         raw_loaded_df,
         effective_lokasi,
@@ -2018,7 +2001,6 @@ else:
     )
     valid_df = df[~df["_excluded"]].copy() if not df.empty else create_empty_bpr_df()
 
-    # Modal Pop-Up Top 10 saat warna di BPR Color diklik
     popup_is_showing = False
     if st.session_state.popup_trigger and st.session_state.popup_color and st.session_state.popup_scope_title:
         st.session_state.popup_trigger = False
