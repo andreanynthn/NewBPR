@@ -38,8 +38,8 @@ SLIDE_INTERVAL_SEC = 20
 BATCH_INTERSWITCH_SHEETS = [
     {
         "sheet_name": "Jabodetabek",
-        "desc": "DKI, BTN, BDB",
-        "pattern": r"\b(?:DKI|BTN|BDB)\b",
+        "desc": "DKI, BANTEN, BODEBEK",
+        "pattern": r"\b(?:DKI|BANTEN|BODEBEK)\b",
     },
     {
         "sheet_name": "Jabar",
