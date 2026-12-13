@@ -3411,4 +3411,914 @@ else:
                 text_vals = [f"{v:,.0f}" for v in y_vals]
                 line_color = "#0284C7"
                 hover_tpl = "Tanggal: %{x}<br>Total Stock: %{y:,.0f} KRT<extra></extra>"
-                y_
+                y_tick_suffix = ""
+                y_sep = True
+            elif selected_metric == "Norm":
+                y_vals = trend_df["Norm"]
+                text_vals = [f"{v:,.0f}" for v in y_vals]
+                line_color = "#D97706"
+                hover_tpl = "Tanggal: %{x}<br>Total Norm: %{y:,.0f} KRT<extra></extra>"
+                y_tick_suffix = ""
+                y_sep = True
+            else:
+                y_vals = trend_df["Availability"]
+                text_vals = [f"{v:.1f}%" for v in y_vals]
+                line_color = "#16A34A"
+                hover_tpl = "Tanggal: %{x}<br>Availability Stock: %{y:.1f}%<extra></extra>"
+                y_tick_suffix = "%"
+                y_sep = False
+
+            max_y = float(y_vals.max()) if len(y_vals) > 0 else 0.0
+            fig = go.Figure()
+            fig.add_trace(
+                go.Scatter(
+                    x=trend_df["Tanggal"],
+                    y=y_vals,
+                    mode="lines+markers+text",
+                    name=selected_metric,
+                    text=text_vals,
+                    textposition="top center",
+                    line=dict(color=line_color, width=3),
+                    marker=dict(size=8 if compact_header else 9, color=line_color),
+                    hovertemplate=hover_tpl,
+                )
+            )
+            fig.update_layout(
+                showlegend=False,
+                height=chart_height if chart_height is not None else 270,
+                margin=dict(t=24, b=8, l=8, r=16),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                xaxis=dict(type="category", showgrid=False, zeroline=False),
+                yaxis=dict(
+                    range=[0, max_y * 1.28 if max_y > 0 else 10],
+                    showgrid=False,
+                    zeroline=False,
+                    ticksuffix=y_tick_suffix,
+                    separatethousands=y_sep,
+                ),
+            )
+            st.plotly_chart(fig, use_container_width=True, key=f"trend_chart_line{key_suffix}")
+
+
+    def render_bpr_bar_section(
+        sub_df: pd.DataFrame,
+        scope_title: str,
+        loc_groups: list,
+        chart_key: str,
+        chart_height: int = 340,
+        right_margin: int = 85,
+    ):
+        active_sub = sub_df[~sub_df["_excluded"]] if not sub_df.empty else sub_df
+        counts = [int((active_sub["_color"] == c).sum()) if not active_sub.empty else 0 for c in ORDER]
+        total = sum(counts)
+        labels_display = [LABEL.get(c, c) for c in ORDER]
+        bar_text = [
+            f"{(cnt / total * 100.0) if total > 0 else 0.0:.1f}% | {cnt:,}"
+            for cnt in counts
+        ]
+        max_cnt = max(counts) if counts else 0
+
+        fig = go.Figure(
+            data=[
+                go.Bar(
+                    x=counts,
+                    y=labels_display,
+                    orientation="h",
+                    text=bar_text,
+                    textposition="outside",
+                    cliponaxis=False,
+                    marker=dict(
+                        color=[COLORS[c] for c in ORDER],
+                        line=dict(color="rgba(128,128,128,0.5)", width=1),
+                    ),
+                    hovertemplate="<b>%{y}</b><br>Distribusi: %{text}<extra></extra>",
+                )
+            ]
+        )
+        fig.update_layout(
+            showlegend=False,
+            margin=dict(t=8, b=8, l=8, r=right_margin),
+            height=chart_height,
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            xaxis=dict(
+                range=[0, max_cnt * 1.36 if max_cnt > 0 else 10],
+                showgrid=False,
+                zeroline=False,
+            ),
+            yaxis=dict(
+                autorange="reversed",
+                showgrid=False,
+            ),
+        )
+
+        event = st.plotly_chart(
+            fig,
+            use_container_width=True,
+            key=f"{chart_key}_{st.session_state.bar_chart_rev}",
+            on_select="rerun",
+            selection_mode="points",
+        )
+        if total > 0 and event and getattr(event, "selection", None) and event.selection.get("points"):
+            pt = event.selection["points"][0]
+            idx = pt.get("point_number")
+            if idx is not None and 0 <= idx < len(ORDER):
+                st.session_state.popup_trigger = True
+                st.session_state.popup_color = ORDER[idx]
+                st.session_state.popup_scope_title = scope_title
+                st.session_state.popup_loc_groups = loc_groups
+                st.session_state.popup_dest = None
+                st.session_state.popup_show_inter = False
+                st.session_state.bar_chart_rev += 1
+                trigger_app_rerun()
+
+
+    def render_top10_table(sub_df: pd.DataFrame, cats: list, mode: str, table_height: int | None = None):
+        metric_col = "Qty Shortage (KRT)" if mode == "shortage" else "Qty Excess (KRT)"
+        df_kwargs = {"hide_index": True, "use_container_width": True}
+        if table_height is not None:
+            df_kwargs["height"] = table_height
+
+        if sub_df.empty:
+            empty_disp = pd.DataFrame(columns=[
+                "Kode Item", "SKU Name", "Location", "Norm", "Stock",
+                "Physical BP", "GIT Transfer", metric_col
+            ])
+            st.dataframe(empty_disp, **df_kwargs)
+            st.caption(f"Top 0 baris • Peringkat berdasarkan {metric_col}")
+            return
+
+        cand = sub_df[
+            (sub_df["_color"].isin(cats))
+            & (~sub_df["_excluded"])
+            & (sub_df["Unit"].str.upper() == "KRT")
+        ].copy()
+
+        if mode == "shortage":
+            cand["_topQty"] = np.maximum(0.0, cand["Norm"] - cand["Stock"] - cand["GIT Transfer"])
+        else:
+            cand["_topQty"] = np.maximum(0.0, cand["Stock"] - cand["Norm"])
+
+        cand = cand[cand["_topQty"] > 0].sort_values("_topQty", ascending=False).head(10)
+
+        disp = pd.DataFrame({
+            "Kode Item": cand["SKU_ID"],
+            "SKU Name": cand["SKU_Desc"],
+            "Location": cand["Destination"],
+            "Norm": cand["Norm"].map(lambda x: f"{x:,.0f}"),
+            "Stock": cand["Stock"].map(lambda x: f"{x:,.0f}"),
+            "Physical BP": cand["_bp_pct"],
+            "GIT Transfer": cand["GIT Transfer"].map(lambda x: f"{x:,.0f}"),
+            metric_col: cand["_topQty"].map(lambda x: f"{x:,.0f}"),
+        })
+        styled = style_bp_badge(disp, "Physical BP", cand["_color"])
+        st.dataframe(styled, **df_kwargs)
+        st.caption(f"Top {len(disp)} baris • Peringkat berdasarkan {metric_col}")
+
+
+    def render_compact_kpi_card(title: str, norm_val: float, stock_val: float, git_val: float):
+        avail_pct = (stock_val / norm_val * 100.0) if norm_val > 0 else 0.0
+        avail_cls = get_avail_css_class(stock_val, norm_val)
+        with st.container(border=True):
+            st.markdown(f"<div class='kpi-card-title'>{title}</div>", unsafe_allow_html=True)
+            c1, c2, c3, c4 = st.columns([1.08, 1.08, 0.9, 0.94])
+            with c1:
+                st.markdown(
+                    f"<div class='kpi-sub-label'>Total Norm</div>"
+                    f"<div class='kpi-num-val'>{norm_val:,.0f}</div>",
+                    unsafe_allow_html=True,
+                )
+            with c2:
+                st.markdown(
+                    f"<div class='kpi-sub-label'>Total Stock</div>"
+                    f"<div class='kpi-num-val'>{stock_val:,.0f}</div>",
+                    unsafe_allow_html=True,
+                )
+            with c3:
+                st.markdown(
+                    f"<div class='kpi-sub-label'>GIT</div>"
+                    f"<div class='kpi-num-val'>{git_val:,.0f}</div>",
+                    unsafe_allow_html=True,
+                )
+            with c4:
+                st.markdown(
+                    f"<div class='kpi-sub-label'>Availability</div>"
+                    f"<div class='kpi-avail-val {avail_cls}'>{avail_pct:.1f}%</div>",
+                    unsafe_allow_html=True,
+                )
+
+
+    def render_exec_summary_dashboard(
+        scope_df: pd.DataFrame,
+        loc_list: list,
+        wil_list: list,
+        depo_list: list,
+        kel_list: list,
+        sku_q: str,
+        key_suffix: str = "",
+        slideshow_mode: bool = False,
+    ):
+        ldc_groups = ["LDC", "LDC PPI"]
+        depo_kpi_groups = ["DEPO UMUM", "DEPO SPM"]
+        depo_agen_groups = ["DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
+        lda_groups = ["LDC", "LDC PPI", "DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
+
+        lda_df = scope_df[scope_df["_loc_group"].isin(lda_groups)] if not scope_df.empty else create_empty_bpr_df()
+        ldc_df = scope_df[scope_df["_loc_group"].isin(ldc_groups)] if not scope_df.empty else create_empty_bpr_df()
+        depo_kpi_df = scope_df[scope_df["_loc_group"].isin(depo_kpi_groups)] if not scope_df.empty else create_empty_bpr_df()
+        depo_agen_df = scope_df[scope_df["_loc_group"].isin(depo_agen_groups)] if not scope_df.empty else create_empty_bpr_df()
+
+        uniq_sku = int(scope_df["SKU_ID"].nunique()) if not scope_df.empty else 0
+
+        norm_lda = float(lda_df["Norm"].sum()) if not lda_df.empty else 0.0
+        stock_lda = float(lda_df["Stock"].sum()) if not lda_df.empty else 0.0
+        git_lda = float(lda_df["GIT Transfer"].sum()) if not lda_df.empty else 0.0
+
+        norm_l = float(ldc_df["Norm"].sum()) if not ldc_df.empty else 0.0
+        stock_l = float(ldc_df["Stock"].sum()) if not ldc_df.empty else 0.0
+        git_l = float(ldc_df["GIT Transfer"].sum()) if not ldc_df.empty else 0.0
+
+        norm_d = float(depo_kpi_df["Norm"].sum()) if not depo_kpi_df.empty else 0.0
+        stock_d = float(depo_kpi_df["Stock"].sum()) if not depo_kpi_df.empty else 0.0
+        git_d = float(depo_kpi_df["GIT Transfer"].sum()) if not depo_kpi_df.empty else 0.0
+
+        # Baris 1: 4 Kartu KPI Ringkas
+        k1, k2, k3, k4 = st.columns([0.55, 1.5, 1.47, 1.48])
+        with k1:
+            with st.container(border=True):
+                st.markdown("<div class='kpi-card-title'>Unique SKU</div>", unsafe_allow_html=True)
+                st.markdown(
+                    f"<div class='kpi-sub-label'>Total SKU</div>"
+                    f"<div class='kpi-num-val'>{uniq_sku:,}</div>",
+                    unsafe_allow_html=True,
+                )
+        with k2:
+            render_compact_kpi_card("Total LDC, DEPO & AGEN (KRT)", norm_lda, stock_lda, git_lda)
+        with k3:
+            render_compact_kpi_card("LDC (KRT)", norm_l, stock_l, git_l)
+        with k4:
+            render_compact_kpi_card("DEPO Umum & SPM (KRT)", norm_d, stock_d, git_d)
+
+        trend_df = (
+            build_trend_df(
+                drive_catalog,
+                st.session_state.selected_bpr_date,
+                st.session_state.trend_period,
+                loc_list,
+                wil_list,
+                depo_list,
+                kel_list,
+                sku_q,
+                _schema_v=SCHEMA_VERSION,
+            )
+            if drive_catalog and st.session_state.selected_bpr_date
+            else pd.DataFrame()
+        )
+
+        # ======================================================================
+        # BARIS 1B: GEMINI AI EXECUTIVE SUMMARY (HANYA DI MODE NORMAL, DINAMIS)
+        # ======================================================================
+        if not slideshow_mode:
+            filter_sig = (
+                st.session_state.selected_bpr_date,
+                tuple(sorted(loc_list)),
+                tuple(sorted(wil_list)),
+                tuple(sorted(depo_list)),
+                tuple(sorted(kel_list)),
+                str(sku_q or "").strip().upper(),
+                st.session_state.trend_period,
+            )
+            if (
+                st.session_state.ai_exec_state is not None
+                and st.session_state.ai_exec_state.get("sig") != filter_sig
+            ):
+                st.session_state.ai_exec_state = None
+
+            active_parts = []
+            if loc_list:
+                active_parts.append(f"Lokasi: {', '.join(loc_list)}")
+            if wil_list:
+                active_parts.append(f"Wilayah: {', '.join(wil_list)}")
+            if depo_list:
+                active_parts.append(f"Depo: {', '.join(depo_list)}")
+            if kel_list:
+                active_parts.append(f"Kelompok: {', '.join(kel_list)}")
+            if str(sku_q or "").strip():
+                active_parts.append(f"SKU: {str(sku_q).strip()}")
+            filter_desc = " | ".join(active_parts) if active_parts else "Semua Lokasi, Wilayah & Produk"
+
+            with st.container(border=True):
+                has_ai_result = (
+                    st.session_state.ai_exec_state is not None
+                    and st.session_state.ai_exec_state.get("sig") == filter_sig
+                )
+                if has_ai_result:
+                    ai_c1, ai_c2, ai_c3 = st.columns([3.7, 0.75, 0.65])
+                else:
+                    ai_c1, ai_c2 = st.columns([3.8, 1.3])
+                    ai_c3 = None
+
+                with ai_c1:
+                    st.markdown("**✨ AI Executive Summary & Rekomendasi**")
+                    st.caption(f"Scope analisis aktif: **{filter_desc}**")
+
+                with ai_c2:
+                    btn_ai_label = "🔄 Refresh" if has_ai_result else "✨ Generate AI Summary"
+                    gen_ai_clicked = st.button(
+                        btn_ai_label,
+                        type="primary",
+                        use_container_width=True,
+                        disabled=scope_df.empty,
+                        key="btn_gen_ai_exec",
+                    )
+
+                if ai_c3 is not None:
+                    with ai_c3:
+                        if st.button("✖️ Tutup", use_container_width=True, key="btn_close_ai_exec"):
+                            st.session_state.ai_exec_state = None
+                            st.rerun()
+
+                if gen_ai_clicked:
+                    with st.spinner("Gemini sedang menganalisis KPI, tren, dan rekomendasi replenishment..."):
+                        try:
+                            if active_meta is not None:
+                                all_inter_cached = get_cached_interswitch(
+                                    active_meta["id"],
+                                    active_meta["name"],
+                                    active_meta["modifiedTime"],
+                                    _schema_v=SCHEMA_VERSION,
+                                )
+                            else:
+                                all_inter_cached = run_interswitch_2tier(raw_loaded_df)
+
+                            prompt_str = build_ai_executive_prompt(
+                                bpr_date=st.session_state.selected_bpr_date or "-",
+                                filter_summary=filter_desc,
+                                trend_period=st.session_state.trend_period,
+                                uniq_sku=uniq_sku,
+                                norm_lda=norm_lda,
+                                stock_lda=stock_lda,
+                                git_lda=git_lda,
+                                norm_l=norm_l,
+                                stock_l=stock_l,
+                                git_l=git_l,
+                                norm_d=norm_d,
+                                stock_d=stock_d,
+                                git_d=git_d,
+                                trend_df=trend_df,
+                                ldc_df=ldc_df,
+                                depo_agen_df=depo_agen_df,
+                                all_inter_df=all_inter_cached,
+                                raw_full_df=raw_loaded_df,
+                                active_wilayah=wil_list,
+                                active_depo=depo_list,
+                                active_kelompok=kel_list,
+                                active_sku_q=sku_q,
+                            )
+                            ai_text = generate_gemini_summary_cached(
+                                prompt_str, _schema_v=SCHEMA_VERSION
+                            )
+                            st.session_state.ai_exec_state = {
+                                "sig": filter_sig,
+                                "text": ai_text,
+                                "error": None,
+                                "ts": datetime.now().strftime("%H:%M:%S"),
+                            }
+                        except Exception as ai_err:
+                            st.session_state.ai_exec_state = {
+                                "sig": filter_sig,
+                                "text": None,
+                                "error": str(ai_err),
+                                "ts": datetime.now().strftime("%H:%M:%S"),
+                            }
+
+                curr_ai = st.session_state.ai_exec_state
+                if curr_ai is not None and curr_ai.get("sig") == filter_sig:
+                    if curr_ai.get("error"):
+                        st.error(f"Gagal menghasilkan AI Summary: {curr_ai['error']}")
+                    elif curr_ai.get("text"):
+                        safe_ai_md = (
+                            curr_ai["text"]
+                            .replace("->", "→")
+                            .replace("<-", "←")
+                        )
+                        st.markdown(
+                            f"<div class='ai-insight-box'>\n\n{safe_ai_md}\n\n</div>",
+                            unsafe_allow_html=True,
+                        )
+                        st.caption(f"Dihasilkan oleh Gemini pada pukul {curr_ai['ts']} • Otomatis reset jika filter diubah.")
+
+        # Baris 2: Trend BPR & BPR Color
+        if slideshow_mode:
+            c_tr, c_ldc, c_depo = st.columns([1.55, 1.0, 1.0])
+            with c_tr:
+                render_trend_section(
+                    trend_df,
+                    key_suffix=key_suffix,
+                    chart_height=275,
+                    compact_header=True,
+                )
+            with c_ldc:
+                with st.container(border=True):
+                    st.markdown("**BPR Color at LDC**")
+                    render_bpr_bar_section(
+                        ldc_df,
+                        "LDC",
+                        ldc_groups,
+                        f"bar_ldc{key_suffix}",
+                        chart_height=275,
+                        right_margin=72,
+                    )
+            with c_depo:
+                with st.container(border=True):
+                    st.markdown("**BPR Color at Depo & Agen**")
+                    render_bpr_bar_section(
+                        depo_agen_df,
+                        "Depo & Agen",
+                        depo_agen_groups,
+                        f"bar_depo{key_suffix}",
+                        chart_height=275,
+                        right_margin=72,
+                    )
+        else:
+            render_trend_section(trend_df, key_suffix=key_suffix)
+
+            ch1, ch2 = st.columns(2)
+            with ch1:
+                with st.container(border=True):
+                    st.markdown("**BPR Color at LDC**")
+                    st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk LDC & LDC PPI. Klik warna untuk Top 10 LDC.")
+                    render_bpr_bar_section(ldc_df, "LDC", ldc_groups, f"bar_ldc{key_suffix}")
+            with ch2:
+                with st.container(border=True):
+                    st.markdown("**BPR Color at Depo & Agen**")
+                    st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk DEPO Umum, DEPO SPM & AGEN Umum. Klik warna untuk Top 10 Depo & Agen.")
+                    render_bpr_bar_section(depo_agen_df, "Depo & Agen", depo_agen_groups, f"bar_depo{key_suffix}")
+
+        # Tabel Top 10 Shortage & Excess
+        tbl_h = 230 if slideshow_mode else None
+        t1, t2 = st.columns(2)
+        with t1:
+            with st.container(border=True):
+                st.markdown("**Top 10 Shortage Stock at LDC**")
+                if not slideshow_mode:
+                    st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                render_top10_table(ldc_df, ["Black", "Green"], "shortage", table_height=tbl_h)
+        with t2:
+            with st.container(border=True):
+                st.markdown("**Top 10 Shortage Stock at Depo & Agen**")
+                if not slideshow_mode:
+                    st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                render_top10_table(depo_agen_df, ["Black", "Green"], "shortage", table_height=tbl_h)
+
+        t3, t4 = st.columns(2)
+        with t3:
+            with st.container(border=True):
+                st.markdown("**Top 10 Excess Stock at LDC**")
+                if not slideshow_mode:
+                    st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
+                render_top10_table(ldc_df, ["LightBrown", "Brown", "DarkGrey"], "excess", table_height=tbl_h)
+        with t4:
+            with st.container(border=True):
+                st.markdown("**Top 10 Excess Stock at Depo & Agen**")
+                if not slideshow_mode:
+                    st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
+                render_top10_table(depo_agen_df, ["LightBrown", "Brown", "DarkGrey"], "excess", table_height=tbl_h)
+
+    # ==========================================================================
+    # VIEW 1: EXECUTIVE SUMMARY (MODE NORMAL VS MODE AUTO-SLIDE LOOPING 20 DETIK)
+    # ==========================================================================
+    if st.session_state.active_view == "Executive Summary":
+        if is_fullscreen_kiosk and not popup_is_showing and hasattr(st, "fragment"):
+            @st.fragment(run_every=SLIDE_INTERVAL_SEC)
+            def _exec_kiosk_slideshow_fragment():
+                if st.session_state.get("auto_slide_just_started", False):
+                    st.session_state.auto_slide_just_started = False
+                else:
+                    st.session_state.auto_slide_idx = (
+                        st.session_state.get("auto_slide_idx", 0) + 1
+                    ) % len(SLIDE_SEQUENCE)
+
+                curr_idx = st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)
+                curr_label = SLIDE_SEQUENCE[curr_idx]
+                curr_loc_filter = [] if curr_label == "ALL" else [curr_label]
+
+                st.markdown(
+                    f"<div class='slide-banner'>🖥️ Full Screen Auto-Slide: Menampilkan <b>{curr_label}</b> ({curr_idx + 1} / {len(SLIDE_SEQUENCE)})</div>",
+                    unsafe_allow_html=True,
+                )
+
+                slide_df = apply_all_cross_filters(
+                    raw_loaded_df, curr_loc_filter, [], [], [], ""
+                )
+                render_exec_summary_dashboard(
+                    scope_df=slide_df,
+                    loc_list=curr_loc_filter,
+                    wil_list=[],
+                    depo_list=[],
+                    kel_list=[],
+                    sku_q="",
+                    key_suffix="_kiosk",
+                    slideshow_mode=True,
+                )
+
+            _exec_kiosk_slideshow_fragment()
+
+        elif is_fullscreen_kiosk and not popup_is_showing:
+            curr_idx = st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)
+            curr_label = SLIDE_SEQUENCE[curr_idx]
+            curr_loc_filter = [] if curr_label == "ALL" else [curr_label]
+            st.markdown(
+                f"<div class='slide-banner'>🖥️ Full Screen Auto-Slide: Menampilkan <b>{curr_label}</b> ({curr_idx + 1} / {len(SLIDE_SEQUENCE)})</div>",
+                unsafe_allow_html=True,
+            )
+            render_exec_summary_dashboard(
+                scope_df=df,
+                loc_list=curr_loc_filter,
+                wil_list=[],
+                depo_list=[],
+                kel_list=[],
+                sku_q="",
+                key_suffix="_kiosk_fb",
+                slideshow_mode=True,
+            )
+            time.sleep(SLIDE_INTERVAL_SEC)
+            st.session_state.auto_slide_idx = (st.session_state.auto_slide_idx + 1) % len(SLIDE_SEQUENCE)
+            st.rerun()
+
+        else:
+            if is_fullscreen_kiosk:
+                curr_idx = st.session_state.auto_slide_idx % len(SLIDE_SEQUENCE)
+                curr_label = SLIDE_SEQUENCE[curr_idx]
+                st.markdown(
+                    f"<div class='slide-banner'>⏸️ Auto-Slide Dijeda Sementara (Pop-up Terbuka): <b>{curr_label}</b> ({curr_idx + 1} / {len(SLIDE_SEQUENCE)})</div>",
+                    unsafe_allow_html=True,
+                )
+            render_exec_summary_dashboard(
+                scope_df=df,
+                loc_list=effective_lokasi,
+                wil_list=[] if is_fullscreen_kiosk else st.session_state.ms_wilayah,
+                depo_list=[] if is_fullscreen_kiosk else st.session_state.ms_depo,
+                kel_list=[] if is_fullscreen_kiosk else st.session_state.ms_kelompok,
+                sku_q="" if is_fullscreen_kiosk else st.session_state.search_sku,
+                key_suffix="",
+                slideshow_mode=is_fullscreen_kiosk,
+            )
+
+    # ==========================================================================
+    # VIEW 2-6: CATEGORY VIEWS + GENERATE INTERSWITCH DI SHORTAGE & EXCESS
+    # ==========================================================================
+    elif st.session_state.active_view in [
+        "Shortage Stock", "On Stock", "Excess Stock", "Undefined Stock", "Discontinuing Stock"
+    ]:
+        view_name = st.session_state.active_view
+        conf_map = {
+            "Shortage Stock": ["Black", "Green"],
+            "On Stock": ["Yellow", "Red", "Blue"],
+            "Excess Stock": ["LightBrown", "Brown", "DarkGrey"],
+            "Undefined Stock": ["Tosca"],
+            "Discontinuing Stock": ["Moss"],
+        }
+        target_colors = conf_map[view_name]
+        supports_interswitch = view_name in ["Shortage Stock", "Excess Stock"]
+
+        cat_df = valid_df.copy()
+        if not cat_df.empty:
+            cat_df = cat_df[cat_df["_color"].isin(target_colors)]
+            cat_df["_group_clean"] = cat_df["Group Item"].replace("", "(Blank)")
+            groups = sorted(cat_df["_group_clean"].unique().tolist(), key=lambda s: s.lower())
+        else:
+            groups = []
+
+        with st.container(border=True):
+            selected_group = st.selectbox(
+                f"Cari / Pilih Group Item ({len(groups):,} Group Item tersedia)",
+                options=["All Groups"] + groups,
+                index=0,
+            )
+
+        if not cat_df.empty and selected_group != "All Groups":
+            cat_df = cat_df[cat_df["_group_clean"] == selected_group]
+
+        is_disc = view_name == "Discontinuing Stock"
+        rule_txt = "identifikasi [PO], tanpa rasio Norm" if is_disc else ", ".join(target_colors)
+        info_str = f"**{len(cat_df):,} baris** • **{len(groups)} Group Item** • {rule_txt}"
+        if effective_lokasi:
+            info_str += f" • Lokasi: **{', '.join(effective_lokasi)}**"
+        if is_disc:
+            uniq_pts = cat_df[cat_df["Destination"] != ""]["Destination"].nunique() if not cat_df.empty else 0
+            tot_qty = float(cat_df["Stock"].sum()) if not cat_df.empty else 0.0
+            info_str += f" • **{uniq_pts:,} titik unik** • Total Stock **{tot_qty:,.0f} KRT**"
+
+        with st.container(border=True):
+            if supports_interswitch:
+                top_c1, top_c2, top_c3 = st.columns([3.2, 1.35, 1.15])
+            else:
+                top_c1, top_c3 = st.columns([4.5, 1.15])
+                top_c2 = None
+
+            with top_c1:
+                st.markdown(info_str)
+
+            if top_c2 is not None:
+                with top_c2:
+                    if st.button(
+                        "⚡ Generate Interswitch",
+                        type="primary",
+                        use_container_width=True,
+                        disabled=raw_loaded_df.empty,
+                        key=f"btn_gen_inter_{view_name}",
+                    ):
+                        st.session_state.cat_show_inter = True
+
+            with top_c3:
+                slug = view_name.lower().split()[0]
+                st.download_button(
+                    "📥 Export to Excel",
+                    data=build_category_excel(cat_df),
+                    file_name=f"OT_{slug}_stock.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    type="secondary" if supports_interswitch else "primary",
+                    use_container_width=True,
+                    disabled=cat_df.empty,
+                )
+
+            if cat_df.empty:
+                disp_cat = pd.DataFrame(columns=[
+                    "SKU", "SKU Name", "Kelompok Item", "Group Item", "Norm (KRT)", "Stock (KRT)",
+                    "Physical BP", "GIT Transfer (KRT)", "Location Type", "Destination"
+                ])
+                st.dataframe(disp_cat, hide_index=True, use_container_width=True, height=460)
+            else:
+                disp_cat = pd.DataFrame({
+                    "SKU": cat_df["SKU_ID"],
+                    "SKU Name": cat_df["SKU_Desc"],
+                    "Kelompok Item": cat_df["Kelompok Item"] if "Kelompok Item" in cat_df.columns else "",
+                    "Group Item": cat_df["Group Item"],
+                    "Norm (KRT)": cat_df["Norm"].map(lambda x: f"{x:,.0f}"),
+                    "Stock (KRT)": cat_df["Stock"].map(lambda x: f"{x:,.0f}"),
+                    "Physical BP": "[PO]" if is_disc else cat_df["_bp_pct"],
+                    "GIT Transfer (KRT)": cat_df["GIT Transfer"].map(lambda x: f"{x:,.0f}"),
+                    "Location Type": cat_df["Location_Type"],
+                    "Destination": cat_df["Destination"],
+                })
+                styled_cat = style_bp_badge(disp_cat, "Physical BP", cat_df["_color"])
+                st.dataframe(styled_cat, hide_index=True, use_container_width=True, height=460)
+
+        if supports_interswitch and st.session_state.cat_show_inter:
+            with st.container(border=True):
+                if active_meta is not None:
+                    all_inter = get_cached_interswitch(
+                        active_meta["id"],
+                        active_meta["name"],
+                        active_meta["modifiedTime"],
+                        _schema_v=SCHEMA_VERSION,
+                    )
+                else:
+                    all_inter = run_interswitch_2tier(raw_loaded_df)
+
+                if st.session_state.ms_depo:
+                    scope_label = ", ".join(st.session_state.ms_depo)
+                elif st.session_state.ms_wilayah:
+                    scope_label = ", ".join(st.session_state.ms_wilayah)
+                elif effective_lokasi:
+                    scope_label = ", ".join(effective_lokasi)
+                else:
+                    scope_label = view_name
+
+                if all_inter.empty or cat_df.empty:
+                    st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_label}")
+                else:
+                    depo_cat = cat_df[cat_df["Location_Type"].str.upper() == "DEPO"]
+                    target_dests = set(depo_cat["Destination"].unique())
+                    target_skus = set(depo_cat["SKU_ID"].unique())
+
+                    if view_name == "Shortage Stock":
+                        inter_filtered = all_inter[
+                            all_inter["Depo Tujuan"].isin(target_dests)
+                            & all_inter["SKU"].isin(target_skus)
+                        ].copy()
+                    else:
+                        inter_filtered = all_inter[
+                            all_inter["Depo Pengirim"].isin(target_dests)
+                            & all_inter["SKU"].isin(target_skus)
+                        ].copy()
+
+                    if inter_filtered.empty:
+                        st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_label}")
+                    else:
+                        cnt_same = int((inter_filtered["Tipe Wilayah"] == "Wilayah yang Sama").sum())
+                        cnt_prov = int((inter_filtered["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
+
+                        ih1, ih2, ih3 = st.columns([2.6, 1.4, 1.15])
+                        with ih1:
+                            st.markdown("**Rekomendasi Interswitch**")
+                            st.caption(
+                                f"**{len(inter_filtered):,} rekomendasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)"
+                            )
+                        with ih2:
+                            tipe_cat_filter = st.selectbox(
+                                "Filter Tipe Wilayah",
+                                options=["Semua Tipe Wilayah", "Wilayah yang Sama", "Beda Wilayah (1 Provinsi)"],
+                                label_visibility="collapsed",
+                                key=f"sel_tipe_inter_{view_name}",
+                            )
+                        with ih3:
+                            slug_v = view_name.lower().split()[0]
+                            st.download_button(
+                                "📥 Export Interswitch",
+                                data=build_interswitch_excel(inter_filtered),
+                                file_name=f"OT_Interswitch_{slug_v}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                type="primary",
+                                use_container_width=True,
+                                key=f"dl_cat_inter_{view_name}",
+                            )
+
+                        if tipe_cat_filter != "Semua Tipe Wilayah":
+                            inter_filtered = inter_filtered[
+                                inter_filtered["Tipe Wilayah"] == tipe_cat_filter
+                            ].copy()
+
+                        st.dataframe(
+                            format_interswitch_display_df(inter_filtered),
+                            hide_index=True,
+                            use_container_width=True,
+                            height=420,
+                        )
+
+    # ==========================================================================
+    # VIEW 7: INTERSWITCH RECOMMENDATION (TERSIMPAN - AKTIF JIKA SAKLAR = TRUE)
+    # ==========================================================================
+    elif st.session_state.active_view == "Interswitch Recommendation":
+        with st.container(border=True):
+            ic1, ic2, ic3 = st.columns([3.5, 1, 1.2])
+            with ic1:
+                st.markdown("**Rekomendasi Interswitch**")
+                st.caption(
+                    "Simulasi Depo ke Depo: **Prioritas 1** dari **Wilayah yang Sama**, **Prioritas 2** dari **Beda Wilayah (1 Provinsi)**. Receiver priority Black → Green; donor mempertahankan minimal 133% Norm."
+                )
+            with ic2:
+                if st.button("⚡ Generate", type="primary", use_container_width=True, disabled=raw_loaded_df.empty):
+                    if active_meta is not None:
+                        full_inter = get_cached_interswitch(
+                            active_meta["id"],
+                            active_meta["name"],
+                            active_meta["modifiedTime"],
+                            _schema_v=SCHEMA_VERSION,
+                        )
+                    else:
+                        full_inter = run_interswitch_2tier(raw_loaded_df)
+
+                    if not full_inter.empty:
+                        if st.session_state.ms_wilayah:
+                            full_inter = full_inter[
+                                full_inter["Wilayah Pengirim"].isin(st.session_state.ms_wilayah)
+                                | full_inter["Wilayah Tujuan"].isin(st.session_state.ms_wilayah)
+                            ].copy()
+                        if st.session_state.ms_depo:
+                            full_inter = full_inter[
+                                full_inter["Depo Pengirim"].isin(st.session_state.ms_depo)
+                                | full_inter["Depo Tujuan"].isin(st.session_state.ms_depo)
+                            ].copy()
+                    st.session_state.inter_df = full_inter
+            with ic3:
+                if st.session_state.inter_df is not None and not st.session_state.inter_df.empty:
+                    st.download_button(
+                        "📥 Export Excel",
+                        data=build_interswitch_excel(st.session_state.inter_df),
+                        file_name="OT_Interswitch_Recommendation_Styled.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True,
+                    )
+
+            if st.session_state.inter_df is None or st.session_state.inter_df.empty:
+                if raw_loaded_df.empty:
+                    st.info("Belum ada data BPR. Silakan upload melalui menu **Upload Data BPR**.")
+                elif st.session_state.inter_df is None:
+                    st.info("Klik tombol **Generate** untuk menghitung simulasi Interswitch (1 Wilayah & 1 Provinsi).")
+                else:
+                    scope_txt = ", ".join(st.session_state.ms_depo or st.session_state.ms_wilayah) or "filter aktif"
+                    st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_txt}")
+
+                empty_inter = pd.DataFrame(columns=[
+                    "Tipe Wilayah", "SKU", "SKU Name", "Wilayah Pengirim", "Depo Pengirim",
+                    "Norm Pengirim (KRT)", "Stock Pengirim (KRT)", "Status Pengirim",
+                    "Wilayah Tujuan", "Depo Tujuan", "Status Tujuan",
+                    "Suggest Interswitch (KRT)", "Norm Tujuan (KRT)", "Stock Tujuan (KRT)",
+                    "GIT Transfer Tujuan (KRT)"
+                ])
+                st.dataframe(empty_inter, hide_index=True, use_container_width=True, height=520)
+            else:
+                idf_all = st.session_state.inter_df
+                cnt_same = int((idf_all["Tipe Wilayah"] == "Wilayah yang Sama").sum())
+                cnt_prov = int((idf_all["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
+
+                f_inter1, f_inter2 = st.columns([3.2, 1.8])
+                with f_inter1:
+                    st.success(
+                        f"**{len(idf_all):,} rekomendasi simulasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)."
+                    )
+                with f_inter2:
+                    tipe_filter = st.selectbox(
+                        "Filter Tipe Wilayah",
+                        options=["Semua Tipe Wilayah", "Wilayah yang Sama", "Beda Wilayah (1 Provinsi)"],
+                        label_visibility="collapsed",
+                    )
+
+                idf = (
+                    idf_all[idf_all["Tipe Wilayah"] == tipe_filter].copy()
+                    if tipe_filter != "Semua Tipe Wilayah"
+                    else idf_all
+                )
+
+                st.dataframe(
+                    format_interswitch_display_df(idf),
+                    hide_index=True,
+                    use_container_width=True,
+                    height=520,
+                )
+
+    # ==========================================================================
+    # VIEW 8: UNKNOWN DATA
+    # ==========================================================================
+    elif st.session_state.active_view == "Unknown Data":
+        known_loc = {"LDC", "Depo", "Agen", "LDC-PPI", "MT", "LDC-LP", "LDC-KP", "Plant"}
+        known_colors = {
+            "Black", "Green", "Yellow", "Red", "Blue",
+            "LightBrown", "Brown", "DarkGrey", "Tosca", "Moss", "Hijau Lumut"
+        }
+
+        reasons_list = []
+        for _, r in valid_df.iterrows():
+            reasons = []
+            if not r["SKU_ID"]:
+                reasons.append("SKU Code kosong")
+            if not r["SKU_Desc"]:
+                reasons.append("SKU Name kosong")
+            if not r["Group Item"]:
+                reasons.append("Group Item kosong")
+            if not r["Wilayah"]:
+                reasons.append("Wilayah kosong")
+            if not r["Location_Type"]:
+                reasons.append("Location Type kosong")
+            elif r["Location_Type"] not in known_loc:
+                reasons.append(f"Location Type tidak dikenal: {r['Location_Type']}")
+
+            clean_col = re.sub(r"\s+", "", str(r["Physical BP Color"] or ""))
+            if clean_col not in known_colors:
+                reasons.append(f"Physical BP Color tidak dikenal: {r['Physical BP Color']}")
+
+            if pd.isna(r["Norm_raw"]) or pd.isna(r["Stock_raw"]):
+                reasons.append("Norm/Stock bukan angka valid")
+
+            reasons_list.append("; ".join(reasons))
+
+        unk_df = valid_df.copy()
+        if not unk_df.empty:
+            unk_df["Reason"] = reasons_list
+            unk_df = unk_df[unk_df["Reason"] != ""].copy()
+        else:
+            unk_df["Reason"] = pd.Series(dtype=str)
+
+        with st.container(border=True):
+            uc1, uc2 = st.columns([4, 1])
+            with uc1:
+                st.markdown("**Unknown Data**")
+                st.caption(
+                    f"**{len(unk_df):,} baris perlu pemeriksaan.** Baris Norm = 0 dan Stock = 0 dikecualikan. Unit KRT dan PCS sama-sama valid dan bukan alasan Unknown Data."
+                )
+            with uc2:
+                st.download_button(
+                    "📥 Export to Excel",
+                    data=build_category_excel(unk_df),
+                    file_name="OT_Unknown_Data.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=unk_df.empty,
+                )
+
+            if unk_df.empty:
+                disp_unk = pd.DataFrame(columns=[
+                    "SKU", "SKU Name", "Kelompok Item", "Group Item", "Norm (KRT)", "Stock (KRT)",
+                    "Physical BP", "GIT Transfer (KRT)", "Location Type", "Destination", "Reason"
+                ])
+                st.dataframe(disp_unk, hide_index=True, use_container_width=True, height=520)
+            else:
+                disp_unk = pd.DataFrame({
+                    "SKU": unk_df["SKU_ID"],
+                    "SKU Name": unk_df["SKU_Desc"],
+                    "Kelompok Item": unk_df["Kelompok Item"] if "Kelompok Item" in unk_df.columns else "",
+                    "Group Item": unk_df["Group Item"],
+                    "Norm (KRT)": unk_df["Norm"].map(lambda x: f"{x:,.0f}"),
+                    "Stock (KRT)": unk_df["Stock"].map(lambda x: f"{x:,.0f}"),
+                    "Physical BP": unk_df["_bp_pct"],
+                    "GIT Transfer (KRT)": unk_df["GIT Transfer"].map(lambda x: f"{x:,.0f}"),
+                    "Location Type": unk_df["Location_Type"],
+                    "Destination": unk_df["Destination"],
+                    "Reason": unk_df["Reason"],
+                })
+                styled_unk = style_bp_badge(disp_unk, "Physical BP", unk_df["_color"])
+                st.dataframe(styled_unk, hide_index=True, use_container_width=True, height=520)
