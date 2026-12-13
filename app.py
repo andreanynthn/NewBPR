@@ -26,7 +26,7 @@ except ImportError:
 # 1. KONFIGURASI GLOBAL, SAKLAR MENU, LOGO & PALET WARNA
 # ==============================================================================
 OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
-SCHEMA_VERSION = "v16_jabodetabek_clean_desc"
+SCHEMA_VERSION = "v17_exact_wilayah_jabodetabek"
 
 # Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
 SHOW_STANDALONE_INTERSWITCH_MENU = False
@@ -38,23 +38,23 @@ SLIDE_INTERVAL_SEC = 20
 BATCH_INTERSWITCH_SHEETS = [
     {
         "sheet_name": "Jabodetabek",
-        "desc": "DKI, Banten, Bodebek",
-        "pattern": r"\b(?:DKI|JAKARTA|BANTEN|BTN|BODEBEK|BDB|JABODETABEK)\b",
+        "desc": "01-DKI, 02-BANTEN, 03-BODEBEK",
+        "wilayah_list": ["01-DKI", "02-BANTEN", "03-BODEBEK"],
     },
     {
         "sheet_name": "Jabar",
-        "desc": "Jabar Selatan, Jabar Utara, Jabar Tengah",
-        "pattern": r"\b(?:JABAR|JAWA BARAT)\s+(?:SELATAN|UTARA|TENGAH)\b",
+        "desc": "11-JABAR SELATAN, 13-JABAR UTARA, 15-JABAR TENGAH",
+        "wilayah_list": ["11-JABAR SELATAN", "13-JABAR UTARA", "15-JABAR TENGAH"],
     },
     {
         "sheet_name": "Jateng",
-        "desc": "Jateng Utara, Jateng Selatan, Jateng Barat",
-        "pattern": r"\b(?:JATENG|JAWA TENGAH)\s+(?:UTARA|SELATAN|BARAT)\b",
+        "desc": "21-JATENG UTARA, 22-JATENG BARAT, 23-JATENG SELATAN",
+        "wilayah_list": ["21-JATENG UTARA", "22-JATENG BARAT", "23-JATENG SELATAN"],
     },
     {
         "sheet_name": "Jatim",
-        "desc": "Jatim Utara, Jatim Tengah, Jatim Selatan",
-        "pattern": r"\b(?:JATIM|JAWA TIMUR)\s+(?:UTARA|TENGAH|SELATAN)\b",
+        "desc": "31-JATIM UTARA, 32-JATIM TENGAH, 33-JATIM SELATAN",
+        "wilayah_list": ["31-JATIM UTARA", "32-JATIM TENGAH", "33-JATIM SELATAN"],
     },
 ]
 
@@ -375,6 +375,14 @@ def parse_date_from_filename(fname: str) -> str | None:
 
 def normalize_header(val) -> str:
     return re.sub(r"[^a-z0-9]", "", str(val or "").lower())
+
+
+def normalize_wilayah_key(val: str) -> str:
+    """Normalisasi nama Wilayah agar konsisten untuk pencocokan persis (misal '02 - BANTEN' -> '02-BANTEN')."""
+    s = str(val or "").upper().strip()
+    s = re.sub(r"\s*-\s*", "-", s)
+    s = re.sub(r"\s+", " ", s)
+    return s
 
 
 def resolve_bpr_headers(columns) -> dict:
@@ -821,12 +829,23 @@ def load_bpr_file_by_id(file_id: str, fname: str, mod_time: str, _schema_v: str 
 
 
 def extract_provinsi_from_wilayah(wilayah_val: str) -> str:
-    """Mengekstrak kelompok Provinsi / Region dari nama Wilayah (misal JABAR SELATAN -> JABAR)."""
-    s = str(wilayah_val or "").upper().strip()
-    if not s:
+    """
+    Mengekstrak kelompok Provinsi / Regional dari nama Wilayah untuk pasangan Tier 2 Interswitch.
+    - 01-DKI, 02-BANTEN, 03-BODEBEK -> JABODETABEK
+    - 11-JABAR SELATAN, 13-JABAR UTARA, 15-JABAR TENGAH -> JABAR
+    - 21-JATENG UTARA, 22-JATENG BARAT, 23-JATENG SELATAN -> JATENG
+    - 31-JATIM UTARA, 32-JATIM TENGAH, 33-JATIM SELATAN -> JATIM
+    """
+    s_norm = normalize_wilayah_key(wilayah_val)
+    if not s_norm:
         return "LAINNYA"
 
-    s_clean = re.sub(r"^(?:90|R?\d{1,3})\s*[-–.:]\s*", "", s).strip()
+    if s_norm in {"01-DKI", "02-BANTEN", "03-BODEBEK"} or re.search(
+        r"\b(?:DKI|JAKARTA|BANTEN|BTN|BODEBEK|BDB|JABODETABEK)\b", s_norm
+    ):
+        return "JABODETABEK"
+
+    s_clean = re.sub(r"^(?:90|R?\d{1,3})\s*[-–.:]\s*", "", s_norm).strip()
     s_clean = re.sub(r"^(?:WILAYAH|WIL|AREA|REGION)\s+", "", s_clean).strip()
 
     province_patterns = [
@@ -834,10 +853,6 @@ def extract_provinsi_from_wilayah(wilayah_val: str) -> str:
         (r"\b(JATENG|JAWA TENGAH)\b", "JATENG"),
         (r"\b(JATIM|JAWA TIMUR)\b", "JATIM"),
         (r"\b(DIY|JOGJA|YOGYAKARTA)\b", "DIY / YOGYAKARTA"),
-        (r"\b(JABODETABEK)\b", "JABODETABEK"),
-        (r"\b(JAKARTA|DKI)\b", "DKI JAKARTA"),
-        (r"\b(BANTEN|BTN)\b", "BANTEN"),
-        (r"\b(BODEBEK|BDB)\b", "BODEBEK"),
         (r"\b(SUMUT|SUMATERA UTARA)\b", "SUMATERA UTARA"),
         (r"\b(SUMBAR|SUMATERA BARAT)\b", "SUMATERA BARAT"),
         (r"\b(SUMSEL|SUMATERA SELATAN)\b", "SUMATERA SELATAN"),
@@ -1095,7 +1110,7 @@ def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
     """
     Simulasi Interswitch Depo-to-Depo:
     - Prioritas 1: Wilayah yang Sama
-    - Prioritas 2: Beda Wilayah (1 Provinsi yang sama, misal JABAR SELATAN <-> JABAR UTARA)
+    - Prioritas 2: Beda Wilayah (1 Provinsi / 1 Regional, misal 01-DKI <-> 02-BANTEN <-> 03-BODEBEK)
     - Stock Pengirim & Stock Tujuan ditampilkan sesuai stok BPR awal (tidak berkurang per baris),
       namun total Suggest Interswitch per pengirim tetap dibatasi <= Excess (Stock - 133% Norm).
     """
@@ -1166,7 +1181,7 @@ def run_interswitch_2tier(df_all: pd.DataFrame) -> pd.DataFrame:
                     if d["Destination"] == t["Destination"]:
                         continue
 
-                    same_wil = d["Wilayah"] == t["Wilayah"]
+                    same_wil = normalize_wilayah_key(d["Wilayah"]) == normalize_wilayah_key(t["Wilayah"])
                     if tier_idx == 1 and not same_wil:
                         continue
                     if tier_idx == 2 and same_wil:
@@ -1688,7 +1703,7 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
 def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list):
     """Membuat sheet 'Panduan & Logic Suggest' yang rapi & mudah dibaca koor wilayah."""
     ws.column_dimensions["A"].width = 28
-    ws.column_dimensions["B"].width = 42
+    ws.column_dimensions["B"].width = 48
     ws.column_dimensions["C"].width = 62
 
     thin_side = Side(style="thin", color="CBD5E1")
@@ -1741,7 +1756,7 @@ def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list):
             ws.append(row_vals)
             max_lines = max(
                 1,
-                max(len(str(v)) // (24 if i == 0 else (38 if i == 1 else 56)) + 1 for i, v in enumerate(row_vals)),
+                max(len(str(v)) // (24 if i == 0 else (42 if i == 1 else 56)) + 1 for i, v in enumerate(row_vals)),
             )
             ws.row_dimensions[r_num].height = max(22, max_lines * 15)
             for c_i in range(1, 4):
@@ -1787,9 +1802,9 @@ def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list):
             "Sistem pertama-tama memasangkan donor dan penerima di dalam 1 Wilayah yang sama persis untuk meminimalkan jarak dan biaya transportasi.",
         ],
         [
-            "Tier 2: Beda Wilayah (1 Provinsi)",
-            "Provinsi Pengirim == Provinsi Tujuan, dengan Wilayah berbeda.",
-            "Jika kebutuhan penerima belum tertutup dari wilayahnya sendiri, sistem mencarikan donor dari wilayah tetangga yang masih dalam 1 Provinsi yang sama (contoh: Jabar Selatan ↔ Jabar Utara).",
+            "Tier 2: Beda Wilayah (1 Provinsi / Regional)",
+            "Regional Pengirim == Regional Tujuan (Jabodetabek / Jabar / Jateng / Jatim), dengan Wilayah berbeda.",
+            "Jika kebutuhan penerima belum tertutup dari wilayahnya sendiri, sistem mencarikan donor dari wilayah tetangga dalam satu grup regional (misal 01-DKI ↔ 02-BANTEN ↔ 03-BODEBEK atau 11-JABAR SELATAN ↔ 13-JABAR UTARA).",
         ],
     ]
     _add_rows(logic_rows)
@@ -1804,7 +1819,7 @@ def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list):
         [
             "Tipe Wilayah",
             "Wilayah yang Sama / Beda Wilayah (1 Provinsi)",
-            "Menunjukkan apakah transfer dilakukan internal dalam 1 wilayah atau lintas wilayah dalam 1 provinsi. Prioritaskan eksekusi 'Wilayah yang Sama' terlebih dahulu.",
+            "Menunjukkan apakah transfer dilakukan internal dalam 1 wilayah atau lintas wilayah dalam 1 grup area. Prioritaskan eksekusi 'Wilayah yang Sama' terlebih dahulu.",
         ],
         [
             "Depo Pengirim & Stock Pengirim",
@@ -1884,7 +1899,7 @@ def build_batch_interswitch_multisheet_excel(
 ) -> bytes:
     """
     Menghasilkan 1 file Excel multi-sheet (Jabodetabek, Jabar, Jateng, Jatim + Panduan & Logic Suggest)
-    khusus untuk lokasi DEPO UMUM (cached agar 1-klik download langsung siap).
+    khusus untuk lokasi DEPO UMUM dengan pencocokan eksak daftar Wilayah tiap area.
     """
     full_df, _, _ = load_bpr_file_by_id(file_id, fname, mod_time, _schema_v=_schema_v)
     full_df = ensure_bpr_schema(full_df)
@@ -1892,6 +1907,13 @@ def build_batch_interswitch_multisheet_excel(
     # Kunci lokasi hanya DEPO UMUM
     depo_umum_df = full_df[full_df["_loc_group"] == "DEPO UMUM"].copy()
     inter_umum = run_interswitch_2tier(depo_umum_df)
+
+    if not inter_umum.empty:
+        wil_pengirim_norm = inter_umum["Wilayah Pengirim"].map(normalize_wilayah_key)
+        wil_tujuan_norm = inter_umum["Wilayah Tujuan"].map(normalize_wilayah_key)
+    else:
+        wil_pengirim_norm = pd.Series(dtype=str)
+        wil_tujuan_norm = pd.Series(dtype=str)
 
     wb = openpyxl.Workbook()
     default_ws = wb.active
@@ -1901,11 +1923,11 @@ def build_batch_interswitch_multisheet_excel(
     for idx_s, cfg in enumerate(BATCH_INTERSWITCH_SHEETS):
         ws = default_ws if idx_s == 0 else wb.create_sheet(title=cfg["sheet_name"])
         ws.title = cfg["sheet_name"]
-        pat = cfg["pattern"]
+        target_wil_set = {normalize_wilayah_key(w) for w in cfg["wilayah_list"]}
 
         if not inter_umum.empty:
-            m_pengirim = inter_umum["Wilayah Pengirim"].str.upper().str.contains(pat, regex=True, na=False)
-            m_tujuan = inter_umum["Wilayah Tujuan"].str.upper().str.contains(pat, regex=True, na=False)
+            m_pengirim = wil_pengirim_norm.isin(target_wil_set)
+            m_tujuan = wil_tujuan_norm.isin(target_wil_set)
             sub_inter = inter_umum[m_pengirim | m_tujuan].copy()
         else:
             sub_inter = pd.DataFrame()
@@ -2432,7 +2454,7 @@ if col_batch_inter is not None:
             type="primary",
             use_container_width=True,
             disabled=(len(batch_xlsx_bytes) == 0),
-            help="Download Excel Multi-Sheet DEPO UMUM: 1) Jabodetabek (DKI, Banten, Bodebek), 2) Jabar, 3) Jateng, 4) Jatim, 5) Panduan & Logic Suggest",
+            help="Download Excel Multi-Sheet DEPO UMUM: 1) Jabodetabek (01-DKI, 02-BANTEN, 03-BODEBEK), 2) Jabar, 3) Jateng, 4) Jatim, 5) Panduan & Logic Suggest",
         )
 
 if col_slide is not None:
@@ -2946,7 +2968,7 @@ elif st.session_state.active_view == "How To Use":
                 * **Global Cross-Filter (Berlaku Lintas Menu):** Filter yang dipilih di bagian atas akan otomatis terbawa saat berpindah dari *Executive Summary* ke menu kategori (*Shortage Stock*, *On Stock*, *Excess Stock*, dll.). Klik tombol **Reset Filter** di pojok kanan atas untuk mengembalikan ke tampilan nasional.
                   * **8 Klasifikasi Lokasi:** `LDC` (LDC, LDC-KP, LDC-LP), `LDC PPI`, `DEPO SPM` (Wilayah mengandung kode `90`), `MOR` (`MOR-MOR`), `PPI` (`EPPI01` / `ECOMMERCE PPI`), `DEPO UMUM`, `IA` (`MT`), dan `AGEN UMUM`.
                   * **Pencarian Multi-SKU:** Pada kolom **Kode Item (SKU_ID)**, Anda dapat mengetik sebagian kode maupun beberapa kode sekaligus dipisahkan tanda koma (contoh: `7452, 7481, 8102`).
-                * **📥 Suggest Interswitch (Batch Multi-Sheet DEPO UMUM):** Tombol 1-klik di pojok kanan atas *Executive Summary* untuk mengunduh 1 file Excel berisi 4 sheet area (`Jabodetabek [DKI, Banten, Bodebek]`, `Jabar`, `Jateng`, `Jatim`) khusus **DEPO UMUM** + 1 sheet `Panduan & Logic Suggest`.
+                * **📥 Suggest Interswitch (Batch Multi-Sheet DEPO UMUM):** Tombol 1-klik di pojok kanan atas *Executive Summary* untuk mengunduh 1 file Excel berisi 4 sheet area khusus **DEPO UMUM** (`Jabodetabek`: `01-DKI, 02-BANTEN, 03-BODEBEK`; `Jabar`: `11-JABAR SELATAN, 13-JABAR UTARA, 15-JABAR TENGAH`; `Jateng`: `21-JATENG UTARA, 22-JATENG BARAT, 23-JATENG SELATAN`; `Jatim`: `31-JATIM UTARA, 32-JATIM TENGAH, 33-JATIM SELATAN`) + 1 sheet `Panduan & Logic Suggest`.
                 * **4 Kartu KPI Utama:** Menampilkan jumlah **Unique SKU**, serta total **Norm (KRT)**, **Stock (KRT)**, **GIT Transfer (KRT)**, dan **Availability (%)** untuk gabungan *LDC + Depo + Agen*, khusus *LDC*, dan khusus *DEPO Umum & SPM*.
                 * **Trend BPR (7 Hari & 30 Hari MTD):** Memantau pergerakan historis hingga Tanggal Analisis yang dipilih. Metrik dapat diganti antara **Komposisi BPR Color (%)**, **Stock**, **Norm**, dan **Availability Stock**.
                 * **✨ AI Executive Summary & Rekomendasi:** Menghasilkan 4 poin ringkasan dan prioritas tindakan berbasis AI yang 100% dinamis mengikuti filter aktif.
@@ -3043,7 +3065,7 @@ elif st.session_state.active_view == "How To Use":
                 """
                 <div class="guide-case-box">
                 <b>Situasi di Dashboard:</b><br>
-                Anda memfilter <b>Wilayah: JATIM SELATAN</b> dan melihat pada tabel <b>Top 10 Shortage Stock at Depo & Agen</b> terdapat dua item kritis:
+                Anda memfilter <b>Wilayah: 33-JATIM SELATAN</b> dan melihat pada tabel <b>Top 10 Shortage Stock at Depo & Agen</b> terdapat dua item kritis:
                 <ul>
                     <li><b>SKU A</b> di DP Malang: Norm = <code>1,000 KRT</code>, Stock = <code>0 KRT</code> (<b>Black</b>), GIT Transfer = <code>950 KRT</code>.</li>
                     <li><b>SKU B</b> di DP Malang: Norm = <code>800 KRT</code>, Stock = <code>20 KRT</code> (<b>Green</b>), GIT Transfer = <code>0 KRT</code>.</li>
