@@ -26,13 +26,37 @@ except ImportError:
 # 1. KONFIGURASI GLOBAL, SAKLAR MENU, LOGO & PALET WARNA
 # ==============================================================================
 OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
-SCHEMA_VERSION = "v13_how_to_use_guide"
+SCHEMA_VERSION = "v14_multisheet_interswitch_4_area"
 
 # Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
 SHOW_STANDALONE_INTERSWITCH_MENU = False
 
 SLIDE_SEQUENCE = ["ALL", "LDC", "DEPO UMUM", "DEPO SPM", "AGEN UMUM"]
 SLIDE_INTERVAL_SEC = 20
+
+# Konfigurasi 4 Sheet Area untuk Export Batch Suggest Interswitch (Khusus DEPO UMUM)
+BATCH_INTERSWITCH_SHEETS = [
+    {
+        "sheet_name": "Jabodetabek",
+        "desc": "DKI, BTN, BDB",
+        "pattern": r"\b(?:DKI|BTN|BDB)\b",
+    },
+    {
+        "sheet_name": "Jabar",
+        "desc": "Jabar Selatan, Jabar Utara, Jabar Tengah",
+        "pattern": r"\b(?:JABAR|JAWA BARAT)\s+(?:SELATAN|UTARA|TENGAH)\b",
+    },
+    {
+        "sheet_name": "Jateng",
+        "desc": "Jateng Utara, Jateng Selatan, Jateng Barat",
+        "pattern": r"\b(?:JATENG|JAWA TENGAH)\s+(?:UTARA|SELATAN|BARAT)\b",
+    },
+    {
+        "sheet_name": "Jatim",
+        "desc": "Jatim Utara, Jatim Tengah, Jatim Selatan",
+        "pattern": r"\b(?:JATIM|JAWA TIMUR)\s+(?:UTARA|TENGAH|SELATAN)\b",
+    },
+]
 
 st.set_page_config(
     page_title="OT Replenishment System - UPA",
@@ -1549,8 +1573,8 @@ def build_trend_export_excel(df_trend_rows: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
-def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
-    """Export Excel Interswitch lengkap dengan kolom Tipe Wilayah, Norm & Stock Pengirim (16 kolom)."""
+def _populate_interswitch_worksheet(ws, sub_title: str, inter_df: pd.DataFrame, empty_msg: str):
+    """Mengisi satu worksheet Excel dengan format standar Interswitch OT (16 kolom)."""
     headers = [
         "Tipe Wilayah", "SKU", "SKU Name", "Wilayah Pengirim", "Depo Pengirim",
         "Norm Pengirim (KRT)", "Stock Pengirim (KRT)", "GIT Transfer Pengirim (KRT)",
@@ -1559,13 +1583,41 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
         "GIT Transfer Tujuan (KRT)",
     ]
 
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Interswitch"
-
     ws.append(["OT REPLENISHMENT SYSTEM - UPA"])
-    ws.append(["INTERSWITCH RECOMMENDATION | Prioritas 1: Wilayah yang Sama • Prioritas 2: Beda Wilayah (1 Provinsi)"])
+    ws.append([sub_title])
     ws.append(headers)
+
+    last_col = len(headers)
+    widths = [24, 14, 38, 20, 34, 17, 17, 21, 24, 20, 34, 24, 23, 17, 17, 21]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=last_col)
+    ws.row_dimensions[1].height = 24
+    ws.row_dimensions[2].height = 20
+    ws.row_dimensions[3].height = 28
+
+    ws["A1"].fill = PatternFill("solid", fgColor="011834")
+    ws["A1"].font = Font(bold=True, color="FFFFFF", sz=13)
+    ws["A1"].alignment = Alignment(vertical="center")
+
+    ws["A2"].fill = PatternFill("solid", fgColor="EAF0F6")
+    ws["A2"].font = Font(italic=True, color="24364D", sz=10)
+    ws["A2"].alignment = Alignment(vertical="center")
+
+    for cell in ws[3]:
+        cell.fill = PatternFill("solid", fgColor="011834")
+        cell.font = Font(bold=True, color="FCCD64", sz=10)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    if inter_df.empty:
+        ws.append([empty_msg])
+        ws.merge_cells(start_row=4, start_column=1, end_row=4, end_column=last_col)
+        ws["A4"].font = Font(italic=True, color="475569", sz=10)
+        ws["A4"].alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[4].height = 24
+        return
 
     for _, r in inter_df.iterrows():
         ws.append([
@@ -1578,25 +1630,8 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
             r["GIT Transfer Tujuan"],
         ])
 
-    last_col = len(headers)
     last_row = ws.max_row
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
-    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=last_col)
     ws.auto_filter.ref = f"A3:{openpyxl.utils.get_column_letter(last_col)}{last_row}"
-
-    widths = [24, 14, 38, 20, 34, 17, 17, 21, 24, 20, 34, 24, 23, 17, 17, 21]
-    for i, w in enumerate(widths, start=1):
-        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
-
-    ws["A1"].fill = PatternFill("solid", fgColor="011834")
-    ws["A1"].font = Font(bold=True, color="FFFFFF", sz=14)
-    ws["A2"].fill = PatternFill("solid", fgColor="EAF0F6")
-    ws["A2"].font = Font(italic=True, color="42536A", sz=10)
-
-    for cell in ws[3]:
-        cell.fill = PatternFill("solid", fgColor="011834")
-        cell.font = Font(bold=True, color="FCCD64")
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
     bp_excel = {
         "Black": ("000000", "FFFFFF"), "Green": ("00FF00", "000000"),
@@ -1630,6 +1665,276 @@ def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
         qty_cell = ws.cell(row=idx_row, column=13)
         qty_cell.fill = PatternFill("solid", fgColor="FFF5DF")
         qty_cell.font = Font(bold=True, color="011834")
+
+
+def build_interswitch_excel(inter_df: pd.DataFrame) -> bytes:
+    """Export Excel Interswitch single-sheet standar."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Interswitch"
+    _populate_interswitch_worksheet(
+        ws,
+        "INTERSWITCH RECOMMENDATION | Prioritas 1: Wilayah yang Sama • Prioritas 2: Beda Wilayah (1 Provinsi)",
+        inter_df,
+        "Tidak ditemukan rekomendasi transfer Depo-to-Depo.",
+    )
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list):
+    """Membuat sheet 'Panduan & Logic Suggest' yang rapi & mudah dibaca koor wilayah."""
+    ws.column_dimensions["A"].width = 28
+    ws.column_dimensions["B"].width = 42
+    ws.column_dimensions["C"].width = 62
+
+    thin_side = Side(style="thin", color="CBD5E1")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    navy_fill = PatternFill("solid", fgColor="011834")
+    sub_fill = PatternFill("solid", fgColor="EAF0F6")
+    sec_fill = PatternFill("solid", fgColor="1E3A5F")
+    zebra_fill = PatternFill("solid", fgColor="F8FAFC")
+
+    # Banner Judul
+    ws.append(["OT REPLENISHMENT SYSTEM - UPA | PANDUAN LOGIC SUGGEST & CARA BACA DATA"])
+    ws.append([f"Tanggal Analisis BPR: {bpr_date} • Filter Lokasi: Khusus DEPO UMUM • Satuan: Karton (KRT)"])
+    ws.merge_cells("A1:C1")
+    ws.merge_cells("A2:C2")
+    ws.row_dimensions[1].height = 26
+    ws.row_dimensions[2].height = 20
+
+    ws["A1"].fill = navy_fill
+    ws["A1"].font = Font(bold=True, color="FFFFFF", sz=13)
+    ws["A1"].alignment = Alignment(vertical="center")
+
+    ws["A2"].fill = sub_fill
+    ws["A2"].font = Font(italic=True, color="1E293B", sz=10)
+    ws["A2"].alignment = Alignment(vertical="center")
+
+    ws.append([])
+
+    def _add_section_header(title_txt: str, col_headers: list):
+        r_sec = ws.max_row + 1
+        ws.append([title_txt])
+        ws.merge_cells(start_row=r_sec, start_column=1, end_row=r_sec, end_column=3)
+        ws.row_dimensions[r_sec].height = 22
+        ws.cell(row=r_sec, column=1).fill = sec_fill
+        ws.cell(row=r_sec, column=1).font = Font(bold=True, color="FCCD64", sz=11)
+        ws.cell(row=r_sec, column=1).alignment = Alignment(vertical="center")
+
+        r_hdr = ws.max_row + 1
+        ws.append(col_headers)
+        ws.row_dimensions[r_hdr].height = 22
+        for c_i in range(1, 4):
+            c = ws.cell(row=r_hdr, column=c_i)
+            c.fill = navy_fill
+            c.font = Font(bold=True, color="FFFFFF", sz=10)
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            c.border = cell_border
+
+    def _add_rows(rows_data: list):
+        for idx, row_vals in enumerate(rows_data):
+            r_num = ws.max_row + 1
+            ws.append(row_vals)
+            max_lines = max(
+                1,
+                max(len(str(v)) // (24 if i == 0 else (38 if i == 1 else 56)) + 1 for i, v in enumerate(row_vals)),
+            )
+            ws.row_dimensions[r_num].height = max(22, max_lines * 15)
+            for c_i in range(1, 4):
+                c = ws.cell(row=r_num, column=c_i)
+                c.font = Font(bold=(c_i == 1), color="0F172A", sz=10)
+                c.alignment = Alignment(vertical="top", wrap_text=True)
+                c.border = cell_border
+                if idx % 2 == 1:
+                    c.fill = zebra_fill
+
+    # 1. Ringkasan Rekap 4 Sheet Area
+    _add_section_header(
+        "1. RINGKASAN CAKUPAN AREA & REKAP SUGGEST INTERSWITCH (KHUSUS DEPO UMUM)",
+        ["Nama Sheet", "Cakupan Wilayah Kriteria", "Ringkasan Hasil Suggest pada Tanggal BPR Ini"],
+    )
+    _add_rows(area_stats)
+    ws.append([])
+
+    # 2. Cara Kerja Logic Suggest Interswitch
+    _add_section_header(
+        "2. CARA KERJA LOGIC SUGGEST INTERSWITCH (ALGORITMA 2-TIER)",
+        ["Komponen Logic", "Aturan / Rumus Perhitungan", "Penjelasan Operasional di Lapangan"],
+    )
+    logic_rows = [
+        [
+            "Scope Lokasi & Produk",
+            "Location_Type = DEPO (kategori DEPO UMUM), Unit = KRT, bukan item [PO], serta mengecualikan baris Norm = 0 & Stock = 0.",
+            "Rekomendasi transfer murni dilakukan antar-DEPO UMUM dalam satuan Karton (KRT). Item Discontinuing ([PO]) dan DEPO SPM/MOR/PPI tidak diikutsertakan.",
+        ],
+        [
+            "Kriteria Depo Pengirim (Donor)",
+            "Norm > 0 dan Stock > (133% × Norm).\nKuota Kirim = Stock - (133% × Norm).",
+            "Depo Pengirim wajib memiliki stok berlebih di atas zona Blue (Light Brown, Brown, atau Dark Grey). Sistem mengunci batas aman sehingga setelah transfer, Depo Pengirim tetap menyisakan stok minimal 133% Norm.",
+        ],
+        [
+            "Kriteria Depo Tujuan (Penerima)",
+            "Prioritas 1: Black (Stock / Norm ≤ 1%).\nPrioritas 2: Green (1% < Stock / Norm < 33%).\nNet Need = max(0, Norm - Stock - GIT Transfer).",
+            "Depo berstatus Black (stockout) didahulukan sebelum Green (kritis). Perhitungan kebutuhan otomatis mengurangi GIT Transfer yang sedang di jalan agar tidak terjadi double supply.",
+        ],
+        [
+            "Tier 1: Wilayah yang Sama",
+            "Wilayah Pengirim == Wilayah Tujuan (SKU sama, Depo berbeda).",
+            "Sistem pertama-tama memasangkan donor dan penerima di dalam 1 Wilayah yang sama persis untuk meminimalkan jarak dan biaya transportasi.",
+        ],
+        [
+            "Tier 2: Beda Wilayah (1 Provinsi)",
+            "Provinsi Pengirim == Provinsi Tujuan, dengan Wilayah berbeda.",
+            "Jika kebutuhan penerima belum tertutup dari wilayahnya sendiri, sistem mencarikan donor dari wilayah tetangga yang masih dalam 1 Provinsi yang sama (contoh: Jabar Selatan ↔ Jabar Utara).",
+        ],
+    ]
+    _add_rows(logic_rows)
+    ws.append([])
+
+    # 3. Cara Membaca Data pada Sheet Area
+    _add_section_header(
+        "3. CARA MEMBACA KOLOM DATA PADA TIAP SHEET AREA",
+        ["Nama Kolom", "Format / Contoh Isi", "Cara Membaca & Tindakan Koor Wilayah"],
+    )
+    read_rows = [
+        [
+            "Tipe Wilayah",
+            "Wilayah yang Sama / Beda Wilayah (1 Provinsi)",
+            "Menunjukkan apakah transfer dilakukan internal dalam 1 wilayah atau lintas wilayah dalam 1 provinsi. Prioritaskan eksekusi 'Wilayah yang Sama' terlebih dahulu.",
+        ],
+        [
+            "Depo Pengirim & Stock Pengirim",
+            "DP BANDUNG | Stock Pengirim: 1,250 KRT",
+            "Depo yang wajib mengeluarkan barang. Angka Stock Pengirim menunjukkan stok fisik awal sesuai BPR. Jika 1 Depo Pengirim mengirim ke beberapa tujuan untuk SKU yang sama, total akumulasi kirimnya tetap dijaga tidak melebihi batas 133% Norm.",
+        ],
+        [
+            "Status Pengirim",
+            "DarkGrey → Blue",
+            "Simulasi perubahan warna BPR Depo Pengirim sebelum dan sesudah barang dikirim. Panah '→ Blue' memastikan kondisi stok pengirim tetap aman di zona optimal.",
+        ],
+        [
+            "Depo Tujuan & Stock Tujuan",
+            "DP GARUT | Stock Tujuan: 0 KRT",
+            "Depo penerima barang yang sedang mengalami stockout (Black) atau kritis (Green).",
+        ],
+        [
+            "Status Tujuan",
+            "Black → Red (atau Green → Yellow)",
+            "Simulasi peningkatan ketahanan stok Depo Tujuan setelah menerima kiriman Suggest Interswitch.",
+        ],
+        [
+            "Suggest Interswitch (KRT)",
+            "240 KRT",
+            "Jumlah karton yang direkomendasikan untuk ditransfer dari Depo Pengirim ke Depo Tujuan.",
+        ],
+        [
+            "GIT Transfer Pengirim / Tujuan",
+            "0 KRT / 150 KRT",
+            "Menampilkan barang dalam perjalanan (Goods In Transit) saat BPR ditarik. Pastikan berkoordinasi dengan admin gudang bila ada DO baru yang terbit setelah jam tarik data BPR.",
+        ],
+    ]
+    _add_rows(read_rows)
+    ws.append([])
+
+    # 4. Kamus Warna BPR
+    _add_section_header(
+        "4. KAMUS WARNA PHYSICAL BP (STOCK / NORM)",
+        ["Warna BPR", "Rentang Rasio (Stock / Norm)", "Arti Kondisi Stok"],
+    )
+    bp_legend = [
+        ("Black", "≤ 1%", "Stockout total / nyaris habis (Prioritas 1 penerima Interswitch)."),
+        ("Green", "> 1% s/d < 33%", "Stok kritis / zona hijau BPR (Prioritas 2 penerima Interswitch)."),
+        ("Yellow", "33% s/d < 66%", "Stok menengah (On Stock)."),
+        ("Red", "66% s/d 100%", "Stok sehat mendekati target Norm (On Stock)."),
+        ("Blue", "> 100% s/d < 133%", "Stok optimal / batas aman minimum yang disisakan Depo Pengirim."),
+        ("LightBrown", "133% s/d < 167%", "Mulai excess (Kelebihan di atas 133% dapat didonorkan)."),
+        ("Brown", "167% s/d 200%", "Overstock tinggi (Donor Interswitch)."),
+        ("DarkGrey", "> 200%", "Overstock ekstrem > 2x Norm (Prioritas utama donor Interswitch)."),
+    ]
+    for c_key, rng_txt, meaning_txt in bp_legend:
+        r_num = ws.max_row + 1
+        disp_lbl = LABEL.get(c_key, c_key)
+        ws.append([disp_lbl, rng_txt, meaning_txt])
+        ws.row_dimensions[r_num].height = 21
+
+        c1 = ws.cell(row=r_num, column=1)
+        c1.fill = PatternFill("solid", fgColor=COLORS[c_key].lstrip("#"))
+        c1.font = Font(bold=True, color=FONTS[c_key].lstrip("#"), sz=10)
+        c1.alignment = Alignment(horizontal="center", vertical="center")
+        c1.border = cell_border
+
+        for c_i in [2, 3]:
+            c = ws.cell(row=r_num, column=c_i)
+            c.font = Font(bold=(c_i == 2), color="0F172A", sz=10)
+            c.alignment = Alignment(vertical="center", wrap_text=True)
+            c.border = cell_border
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def build_batch_interswitch_multisheet_excel(
+    file_id: str,
+    fname: str,
+    mod_time: str,
+    bpr_date: str,
+    _schema_v: str = SCHEMA_VERSION,
+) -> bytes:
+    """
+    Menghasilkan 1 file Excel multi-sheet (Jabodetabek, Jabar, Jateng, Jatim + Panduan & Logic Suggest)
+    khusus untuk lokasi DEPO UMUM (cached agar 1-klik download langsung siap).
+    """
+    full_df, _, _ = load_bpr_file_by_id(file_id, fname, mod_time, _schema_v=_schema_v)
+    full_df = ensure_bpr_schema(full_df)
+
+    # Kunci lokasi hanya DEPO UMUM
+    depo_umum_df = full_df[full_df["_loc_group"] == "DEPO UMUM"].copy()
+    inter_umum = run_interswitch_2tier(depo_umum_df)
+
+    wb = openpyxl.Workbook()
+    default_ws = wb.active
+
+    area_stats_for_guide = []
+
+    for idx_s, cfg in enumerate(BATCH_INTERSWITCH_SHEETS):
+        ws = default_ws if idx_s == 0 else wb.create_sheet(title=cfg["sheet_name"])
+        ws.title = cfg["sheet_name"]
+        pat = cfg["pattern"]
+
+        if not inter_umum.empty:
+            m_pengirim = inter_umum["Wilayah Pengirim"].str.upper().str.contains(pat, regex=True, na=False)
+            m_tujuan = inter_umum["Wilayah Tujuan"].str.upper().str.contains(pat, regex=True, na=False)
+            sub_inter = inter_umum[m_pengirim | m_tujuan].copy()
+        else:
+            sub_inter = pd.DataFrame()
+
+        tot_rute = len(sub_inter)
+        tot_krt = float(sub_inter["Suggest Interswitch"].sum()) if tot_rute > 0 else 0.0
+        cnt_same = int((sub_inter["Tipe Wilayah"] == "Wilayah yang Sama").sum()) if tot_rute > 0 else 0
+        cnt_prov = int((sub_inter["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum()) if tot_rute > 0 else 0
+
+        sub_hdr = (
+            f"AREA: {cfg['sheet_name'].upper()} ({cfg['desc']}) • Lokasi: DEPO UMUM • "
+            f"Tanggal BPR: {bpr_date} • {tot_rute:,} Rute ({tot_krt:,.0f} KRT) • "
+            f"{cnt_same:,} Wilayah Sama, {cnt_prov:,} Beda Wilayah (1 Provinsi)"
+        )
+        _populate_interswitch_worksheet(
+            ws,
+            sub_hdr,
+            sub_inter,
+            f"Tidak ditemukan rekomendasi Interswitch DEPO UMUM untuk area {cfg['sheet_name']} ({cfg['desc']}) pada tanggal {bpr_date}.",
+        )
+
+        area_stats_for_guide.append([
+            cfg["sheet_name"],
+            cfg["desc"],
+            f"{tot_rute:,} rute transfer ({tot_krt:,.0f} KRT) — {cnt_same:,} Wilayah yang Sama, {cnt_prov:,} Beda Wilayah (1 Provinsi)",
+        ])
+
+    ws_guide = wb.create_sheet(title="Panduan & Logic Suggest")
+    _populate_interswitch_guide_sheet(ws_guide, bpr_date, area_stats_for_guide)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -1965,6 +2270,16 @@ is_special_menu = st.session_state.active_view in [
 ]
 is_fullscreen_kiosk = is_exec_view and st.session_state.auto_slide_active
 
+# Identifikasi metadata file aktif lebih awal agar tombol 1-klik Download Multi-Sheet di header Executive Summary langsung siap
+active_meta_header = (
+    next(
+        (x for x in drive_catalog if x["bpr_date"] == st.session_state.selected_bpr_date),
+        drive_catalog[0],
+    )
+    if (drive_catalog and st.session_state.selected_bpr_date and not is_special_menu)
+    else None
+)
+
 # ==============================================================================
 # 6B. OTOMATIS MODE FULL SCREEN (KIOSK / TV MODE) SAAT AUTO-SLIDE AKTIF
 # ==============================================================================
@@ -2070,15 +2385,17 @@ if not is_fullscreen_kiosk:
             st.rerun()
 
 # ==============================================================================
-# 8. HEADER UTAMA + TOMBOL AUTO-SLIDE FULL SCREEN & RESET FILTER
+# 8. HEADER UTAMA + DOWNLOAD BATCH INTERSWITCH (4 AREA) + AUTO-SLIDE + RESET
 # ==============================================================================
 if is_fullscreen_kiosk:
     col_title, col_slide = st.columns([4.8, 1.3])
+    col_batch_inter = None
     col_reset = None
 elif is_exec_view:
-    col_title, col_slide, col_reset = st.columns([4.2, 1.25, 0.95])
+    col_title, col_batch_inter, col_slide, col_reset = st.columns([3.35, 1.65, 1.05, 0.95])
 else:
     col_title, col_reset = st.columns([5.2, 1.0])
+    col_batch_inter = None
     col_slide = None
 
 with col_title:
@@ -2091,6 +2408,32 @@ with col_title:
         st.session_state.active_view,
         f"BPR Inventory Intelligence & Replenishment{date_badge}",
     )
+
+if col_batch_inter is not None:
+    with col_batch_inter:
+        batch_xlsx_bytes = b""
+        if active_meta_header is not None:
+            try:
+                batch_xlsx_bytes = build_batch_interswitch_multisheet_excel(
+                    active_meta_header["id"],
+                    active_meta_header["name"],
+                    active_meta_header["modifiedTime"],
+                    active_meta_header["bpr_date"],
+                    _schema_v=SCHEMA_VERSION,
+                )
+            except Exception:
+                batch_xlsx_bytes = b""
+
+        st.download_button(
+            "📥 Suggest Interswitch",
+            data=batch_xlsx_bytes,
+            file_name=f"OT_Suggest_Interswitch_DEPO_UMUM_{st.session_state.selected_bpr_date or 'BPR'}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True,
+            disabled=(len(batch_xlsx_bytes) == 0),
+            help="Download Excel Multi-Sheet DEPO UMUM: 1) Jabodetabek (DKI, BTN, BDB), 2) Jabar, 3) Jateng, 4) Jatim, 5) Panduan & Logic Suggest",
+        )
 
 if col_slide is not None:
     with col_slide:
@@ -2285,6 +2628,7 @@ if st.session_state.active_view == "Upload Data BPR":
                             load_bpr_file_by_id.clear()
                             build_trend_df.clear()
                             get_cached_interswitch.clear()
+                            build_batch_interswitch_multisheet_excel.clear()
                             inspect_uploaded_excel_cached.clear()
 
                             fresh_catalog = list_bpr_parquet_catalog(folder_id, _schema_v=SCHEMA_VERSION)
@@ -2575,9 +2919,6 @@ elif st.session_state.active_view == "How To Use":
         "💡 3. Studi Kasus Operasional (5 Case)",
     ])
 
-    # --------------------------------------------------------------------------
-    # TAB 1: PANDUAN NAVIGASI & FITUR DASHBOARD
-    # --------------------------------------------------------------------------
     with tab_nav:
         with st.container(border=True):
             st.markdown("### Alur Kerja Cepat (3 Langkah)")
@@ -2595,7 +2936,7 @@ elif st.session_state.active_view == "How To Use":
             with g3:
                 st.info(
                     "**3️⃣ Eksekusi Interswitch / Export**\n\n"
-                    "Gunakan **✨ Generate AI Summary** untuk ringkasan otomatis, atau klik **⚡ Generate Interswitch** untuk mendapatkan rute transfer stok antar-Depo siap export ke Excel."
+                    "Gunakan **📥 Suggest Interswitch** di header *Executive Summary* untuk mengunduh Excel Multi-Sheet 4 Area (DEPO UMUM), atau **✨ Generate AI Summary** untuk ringkasan otomatis."
                 )
 
         with st.container(border=True):
@@ -2605,6 +2946,7 @@ elif st.session_state.active_view == "How To Use":
                 * **Global Cross-Filter (Berlaku Lintas Menu):** Filter yang dipilih di bagian atas akan otomatis terbawa saat berpindah dari *Executive Summary* ke menu kategori (*Shortage Stock*, *On Stock*, *Excess Stock*, dll.). Klik tombol **Reset Filter** di pojok kanan atas untuk mengembalikan ke tampilan nasional.
                   * **8 Klasifikasi Lokasi:** `LDC` (LDC, LDC-KP, LDC-LP), `LDC PPI`, `DEPO SPM` (Wilayah mengandung kode `90`), `MOR` (`MOR-MOR`), `PPI` (`EPPI01` / `ECOMMERCE PPI`), `DEPO UMUM`, `IA` (`MT`), dan `AGEN UMUM`.
                   * **Pencarian Multi-SKU:** Pada kolom **Kode Item (SKU_ID)**, Anda dapat mengetik sebagian kode maupun beberapa kode sekaligus dipisahkan tanda koma (contoh: `7452, 7481, 8102`).
+                * **📥 Suggest Interswitch (Batch Multi-Sheet DEPO UMUM):** Tombol 1-klik di pojok kanan atas *Executive Summary* untuk mengunduh 1 file Excel berisi 4 sheet area (`Jabodetabek`, `Jabar`, `Jateng`, `Jatim`) khusus **DEPO UMUM** + 1 sheet `Panduan & Logic Suggest`.
                 * **4 Kartu KPI Utama:** Menampilkan jumlah **Unique SKU**, serta total **Norm (KRT)**, **Stock (KRT)**, **GIT Transfer (KRT)**, dan **Availability (%)** untuk gabungan *LDC + Depo + Agen*, khusus *LDC*, dan khusus *DEPO Umum & SPM*.
                 * **Trend BPR (7 Hari & 30 Hari MTD):** Memantau pergerakan historis hingga Tanggal Analisis yang dipilih. Metrik dapat diganti antara **Komposisi BPR Color (%)**, **Stock**, **Norm**, dan **Availability Stock**.
                 * **✨ AI Executive Summary & Rekomendasi:** Menghasilkan 4 poin ringkasan dan prioritas tindakan berbasis AI yang 100% dinamis mengikuti filter aktif.
@@ -2614,9 +2956,6 @@ elif st.session_state.active_view == "How To Use":
                 """
             )
 
-    # --------------------------------------------------------------------------
-    # TAB 2: KAMUS WARNA BPR & RUMUS PERHITUNGAN
-    # --------------------------------------------------------------------------
     with tab_color:
         with st.container(border=True):
             st.markdown("### Standar Warna Physical BP (`Stock / Norm`)")
@@ -2697,9 +3036,6 @@ elif st.session_state.active_view == "How To Use":
                     """
                 )
 
-    # --------------------------------------------------------------------------
-    # TAB 3: STUDI KASUS OPERASIONAL (CONTOH CASE NYATA)
-    # --------------------------------------------------------------------------
     with tab_cases:
         with st.container(border=True):
             st.markdown("#### 📌 Case 1: Depo Status `Black` (Stockout) — Kapan Harus Interswitch vs Kapan Cukup Tunggu GIT?")
@@ -2714,7 +3050,7 @@ elif st.session_state.active_view == "How To Use":
                 </ul>
                 <b>Cara Membaca & Tindakan:</b><br>
                 1. Untuk <b>SKU A</b>, meskipun stok fisik <code>0 KRT</code>, kolom <b>GIT Transfer</b> menunjukkan <code>950 KRT</code> sedang dalam perjalanan (Net Gap hanya <code>50 KRT</code>). Fokus tim cukup memantau estimasi tiba truk agar segera bongkar.<br>
-                2. Untuk <b>SKU B</b>, <b>GIT Transfer = 0 KRT</b> (tidak ada suplai masuk). Klik tombol <b>⚡ Generate Interswitch</b> (atau klik batang <b>Black / Green</b> pada grafik lalu klik <i>Generate Interswitch</i>). Sistem akan otomatis mencarikan Depo lain yang memiliki stok <code>&gt; 133% Norm</code> dengan urutan: <b>Prioritas 1 (Wilayah yang Sama)</b> lalu <b>Prioritas 2 (Beda Wilayah dalam 1 Provinsi Jawa Timur)</b>.
+                2. Untuk <b>SKU B</b>, <b>GIT Transfer = 0 KRT</b> (tidak ada suplai masuk). Klik tombol <b>⚡ Generate Interswitch</b> (atau unduh file <b>📥 Suggest Interswitch</b> di header <i>Executive Summary</i>). Sistem akan otomatis mencarikan Depo Umum lain yang memiliki stok <code>&gt; 133% Norm</code> dengan urutan: <b>Prioritas 1 (Wilayah yang Sama)</b> lalu <b>Prioritas 2 (Beda Wilayah dalam 1 Provinsi Jawa Timur)</b>.
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -2745,7 +3081,7 @@ elif st.session_state.active_view == "How To Use":
                 Anda membuka menu <b>Excess Stock</b> dan menemukan DP Bandung memiliki <b>SKU C</b> dengan Norm = <code>500 KRT</code>, Stock = <code>1,250 KRT</code> (<b>250% — Dark Grey</b>), namun di kolom <b>GIT Transfer</b> masih tercatat <code>300 KRT</code>.<br><br>
                 <b>Cara Membaca & Tindakan:</b><br>
                 1. Jika <code>300 KRT</code> GIT tersebut masuk, stok DP Bandung akan membengkak menjadi <code>1,550 KRT</code> (<code>310% Norm</code>).<br>
-                2. Klik <b>⚡ Generate Interswitch</b> di halaman <i>Excess Stock</i> untuk menyalurkan kelebihan stok DP Bandung ke Depo lain di Provinsi Jawa Barat yang berstatus <i>Black/Green</i>.<br>
+                2. Klik <b>⚡ Generate Interswitch</b> di halaman <i>Excess Stock</i> (atau cek sheet <b>Jabar</b> pada file Excel batch) untuk menyalurkan kelebihan stok DP Bandung ke Depo Umum lain di Provinsi Jawa Barat yang berstatus <i>Black/Green</i>.<br>
                 3. Sistem menghitung maksimal stok yang boleh dikirim dari DP Bandung sebesar <code>1,250 - (133% × 500) = 585 KRT</code>, sehingga DP Bandung tetap aman di zona <b>Blue (133% Norm)</b> setelah transfer dilakukan.
                 </div>
                 """,
@@ -2796,7 +3132,7 @@ else:
         active_meta = None
         sheet_name = "-"
     else:
-        active_meta = next(
+        active_meta = active_meta_header or next(
             (x for x in drive_catalog if x["bpr_date"] == st.session_state.selected_bpr_date),
             drive_catalog[0],
         )
