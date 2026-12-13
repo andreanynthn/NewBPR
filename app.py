@@ -4063,4 +4063,262 @@ else:
                     "Location Type": cat_df["Location_Type"],
                     "Destination": cat_df["Destination"],
                 })
-                styled_cat = style_bp_badge(disp_cat, "Physical BP", cat_
+                styled_cat = style_bp_badge(disp_cat, "Physical BP", cat_df["_color"])
+                st.dataframe(styled_cat, hide_index=True, use_container_width=True, height=460)
+
+        if supports_interswitch and st.session_state.cat_show_inter:
+            with st.container(border=True):
+                if active_meta is not None:
+                    all_inter = get_cached_interswitch(
+                        active_meta["id"],
+                        active_meta["name"],
+                        active_meta["modifiedTime"],
+                        _schema_v=SCHEMA_VERSION,
+                    )
+                else:
+                    all_inter = run_interswitch_2tier(raw_loaded_df)
+
+                if st.session_state.ms_depo:
+                    scope_label = ", ".join(st.session_state.ms_depo)
+                elif st.session_state.ms_wilayah:
+                    scope_label = ", ".join(st.session_state.ms_wilayah)
+                elif effective_lokasi:
+                    scope_label = ", ".join(effective_lokasi)
+                else:
+                    scope_label = view_name
+
+                if all_inter.empty or cat_df.empty:
+                    st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_label}")
+                else:
+                    depo_cat = cat_df[cat_df["Location_Type"].str.upper() == "DEPO"]
+                    target_dests = set(depo_cat["Destination"].unique())
+                    target_skus = set(depo_cat["SKU_ID"].unique())
+
+                    if view_name == "Shortage Stock":
+                        inter_filtered = all_inter[
+                            all_inter["Depo Tujuan"].isin(target_dests)
+                            & all_inter["SKU"].isin(target_skus)
+                        ].copy()
+                    else:
+                        inter_filtered = all_inter[
+                            all_inter["Depo Pengirim"].isin(target_dests)
+                            & all_inter["SKU"].isin(target_skus)
+                        ].copy()
+
+                    if inter_filtered.empty:
+                        st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_label}")
+                    else:
+                        cnt_same = int((inter_filtered["Tipe Wilayah"] == "Wilayah yang Sama").sum())
+                        cnt_prov = int((inter_filtered["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
+
+                        ih1, ih2, ih3 = st.columns([2.6, 1.4, 1.15])
+                        with ih1:
+                            st.markdown("**Rekomendasi Interswitch**")
+                            st.caption(
+                                f"**{len(inter_filtered):,} rekomendasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)"
+                            )
+                        with ih2:
+                            tipe_cat_filter = st.selectbox(
+                                "Filter Tipe Wilayah",
+                                options=["Semua Tipe Wilayah", "Wilayah yang Sama", "Beda Wilayah (1 Provinsi)"],
+                                label_visibility="collapsed",
+                                key=f"sel_tipe_inter_{view_name}",
+                            )
+                        with ih3:
+                            slug_v = view_name.lower().split()[0]
+                            st.download_button(
+                                "📥 Export Interswitch",
+                                data=build_interswitch_excel(inter_filtered),
+                                file_name=f"OT_Interswitch_{slug_v}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                type="primary",
+                                use_container_width=True,
+                                key=f"dl_cat_inter_{view_name}",
+                            )
+
+                        if tipe_cat_filter != "Semua Tipe Wilayah":
+                            inter_filtered = inter_filtered[
+                                inter_filtered["Tipe Wilayah"] == tipe_cat_filter
+                            ].copy()
+
+                        st.dataframe(
+                            format_interswitch_display_df(inter_filtered),
+                            hide_index=True,
+                            use_container_width=True,
+                            height=420,
+                        )
+
+    # ==========================================================================
+    # VIEW 7: INTERSWITCH RECOMMENDATION (TERSIMPAN - AKTIF JIKA SAKLAR = TRUE)
+    # ==========================================================================
+    elif st.session_state.active_view == "Interswitch Recommendation":
+        with st.container(border=True):
+            ic1, ic2, ic3 = st.columns([3.5, 1, 1.2])
+            with ic1:
+                st.markdown("**Rekomendasi Interswitch**")
+                st.caption(
+                    "Simulasi Depo ke Depo: **Prioritas 1** dari **Wilayah yang Sama**, **Prioritas 2** dari **Beda Wilayah (1 Provinsi)**. Receiver priority Black → Green; donor mempertahankan minimal 133% Norm."
+                )
+            with ic2:
+                if st.button("⚡ Generate", type="primary", use_container_width=True, disabled=raw_loaded_df.empty):
+                    if active_meta is not None:
+                        full_inter = get_cached_interswitch(
+                            active_meta["id"],
+                            active_meta["name"],
+                            active_meta["modifiedTime"],
+                            _schema_v=SCHEMA_VERSION,
+                        )
+                    else:
+                        full_inter = run_interswitch_2tier(raw_loaded_df)
+
+                    if not full_inter.empty:
+                        if st.session_state.ms_wilayah:
+                            full_inter = full_inter[
+                                full_inter["Wilayah Pengirim"].isin(st.session_state.ms_wilayah)
+                                | full_inter["Wilayah Tujuan"].isin(st.session_state.ms_wilayah)
+                            ].copy()
+                        if st.session_state.ms_depo:
+                            full_inter = full_inter[
+                                full_inter["Depo Pengirim"].isin(st.session_state.ms_depo)
+                                | full_inter["Depo Tujuan"].isin(st.session_state.ms_depo)
+                            ].copy()
+                    st.session_state.inter_df = full_inter
+            with ic3:
+                if st.session_state.inter_df is not None and not st.session_state.inter_df.empty:
+                    st.download_button(
+                        "📥 Export Excel",
+                        data=build_interswitch_excel(st.session_state.inter_df),
+                        file_name="OT_Interswitch_Recommendation_Styled.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True,
+                    )
+
+            if st.session_state.inter_df is None or st.session_state.inter_df.empty:
+                if raw_loaded_df.empty:
+                    st.info("Belum ada data BPR. Silakan upload melalui menu **Upload Data BPR**.")
+                elif st.session_state.inter_df is None:
+                    st.info("Klik tombol **Generate** untuk menghitung simulasi Interswitch (1 Wilayah & 1 Provinsi).")
+                else:
+                    scope_txt = ", ".join(st.session_state.ms_depo or st.session_state.ms_wilayah) or "filter aktif"
+                    st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_txt}")
+
+                empty_inter = pd.DataFrame(columns=[
+                    "Tipe Wilayah", "SKU", "SKU Name", "Wilayah Pengirim", "Depo Pengirim",
+                    "Norm Pengirim (KRT)", "Stock Pengirim (KRT)", "Status Pengirim",
+                    "Wilayah Tujuan", "Depo Tujuan", "Status Tujuan",
+                    "Suggest Interswitch (KRT)", "Norm Tujuan (KRT)", "Stock Tujuan (KRT)",
+                    "GIT Transfer Tujuan (KRT)"
+                ])
+                st.dataframe(empty_inter, hide_index=True, use_container_width=True, height=520)
+            else:
+                idf_all = st.session_state.inter_df
+                cnt_same = int((idf_all["Tipe Wilayah"] == "Wilayah yang Sama").sum())
+                cnt_prov = int((idf_all["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum())
+
+                f_inter1, f_inter2 = st.columns([3.2, 1.8])
+                with f_inter1:
+                    st.success(
+                        f"**{len(idf_all):,} rekomendasi simulasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)."
+                    )
+                with f_inter2:
+                    tipe_filter = st.selectbox(
+                        "Filter Tipe Wilayah",
+                        options=["Semua Tipe Wilayah", "Wilayah yang Sama", "Beda Wilayah (1 Provinsi)"],
+                        label_visibility="collapsed",
+                    )
+
+                idf = (
+                    idf_all[idf_all["Tipe Wilayah"] == tipe_filter].copy()
+                    if tipe_filter != "Semua Tipe Wilayah"
+                    else idf_all
+                )
+
+                st.dataframe(
+                    format_interswitch_display_df(idf),
+                    hide_index=True,
+                    use_container_width=True,
+                    height=520,
+                )
+
+    # ==========================================================================
+    # VIEW 8: UNKNOWN DATA
+    # ==========================================================================
+    elif st.session_state.active_view == "Unknown Data":
+        known_loc = {"LDC", "Depo", "Agen", "LDC-PPI", "MT", "LDC-LP", "LDC-KP", "Plant"}
+        known_colors = {
+            "Black", "Green", "Yellow", "Red", "Blue",
+            "LightBrown", "Brown", "DarkGrey", "Tosca", "Moss", "Hijau Lumut"
+        }
+
+        reasons_list = []
+        for _, r in valid_df.iterrows():
+            reasons = []
+            if not r["SKU_ID"]:
+                reasons.append("SKU Code kosong")
+            if not r["SKU_Desc"]:
+                reasons.append("SKU Name kosong")
+            if not r["Group Item"]:
+                reasons.append("Group Item kosong")
+            if not r["Wilayah"]:
+                reasons.append("Wilayah kosong")
+            if not r["Location_Type"]:
+                reasons.append("Location Type kosong")
+            elif r["Location_Type"] not in known_loc:
+                reasons.append(f"Location Type tidak dikenal: {r['Location_Type']}")
+
+            clean_col = re.sub(r"\s+", "", str(r["Physical BP Color"] or ""))
+            if clean_col not in known_colors:
+                reasons.append(f"Physical BP Color tidak dikenal: {r['Physical BP Color']}")
+
+            if pd.isna(r["Norm_raw"]) or pd.isna(r["Stock_raw"]):
+                reasons.append("Norm/Stock bukan angka valid")
+
+            reasons_list.append("; ".join(reasons))
+
+        unk_df = valid_df.copy()
+        if not unk_df.empty:
+            unk_df["Reason"] = reasons_list
+            unk_df = unk_df[unk_df["Reason"] != ""].copy()
+        else:
+            unk_df["Reason"] = pd.Series(dtype=str)
+
+        with st.container(border=True):
+            uc1, uc2 = st.columns([4, 1])
+            with uc1:
+                st.markdown("**Unknown Data**")
+                st.caption(
+                    f"**{len(unk_df):,} baris perlu pemeriksaan.** Baris Norm = 0 dan Stock = 0 dikecualikan. Unit KRT dan PCS sama-sama valid dan bukan alasan Unknown Data."
+                )
+            with uc2:
+                st.download_button(
+                    "📥 Export to Excel",
+                    data=build_category_excel(unk_df),
+                    file_name="OT_Unknown_Data.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=unk_df.empty,
+                )
+
+            if unk_df.empty:
+                disp_unk = pd.DataFrame(columns=[
+                    "SKU", "SKU Name", "Kelompok Item", "Group Item", "Norm (KRT)", "Stock (KRT)",
+                    "Physical BP", "GIT Transfer (KRT)", "Location Type", "Destination", "Reason"
+                ])
+                st.dataframe(disp_unk, hide_index=True, use_container_width=True, height=520)
+            else:
+                disp_unk = pd.DataFrame({
+                    "SKU": unk_df["SKU_ID"],
+                    "SKU Name": unk_df["SKU_Desc"],
+                    "Kelompok Item": unk_df["Kelompok Item"] if "Kelompok Item" in unk_df.columns else "",
+                    "Group Item": unk_df["Group Item"],
+                    "Norm (KRT)": unk_df["Norm"].map(lambda x: f"{x:,.0f}"),
+                    "Stock (KRT)": unk_df["Stock"].map(lambda x: f"{x:,.0f}"),
+                    "Physical BP": unk_df["_bp_pct"],
+                    "GIT Transfer (KRT)": unk_df["GIT Transfer"].map(lambda x: f"{x:,.0f}"),
+                    "Location Type": unk_df["Location_Type"],
+                    "Destination": unk_df["Destination"],
+                    "Reason": unk_df["Reason"],
+                })
+                styled_unk = style_bp_badge(disp_unk, "Physical BP", unk_df["_color"])
+                st.dataframe(styled_unk, hide_index=True, use_container_width=True, height=520)
