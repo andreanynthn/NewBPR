@@ -26,7 +26,7 @@ except ImportError:
 # 1. KONFIGURASI GLOBAL, SAKLAR MENU, LOGO & PALET WARNA
 # ==============================================================================
 OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
-SCHEMA_VERSION = "v19_top10_depo_bar_charts"
+SCHEMA_VERSION = "v20_top10_depo_availability_bars"
 
 # Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
 SHOW_STANDALONE_INTERSWITCH_MENU = False
@@ -2996,8 +2996,9 @@ elif st.session_state.active_view == "How To Use":
                 * **📥 Suggest Interswitch (Batch Multi-Sheet DEPO UMUM):** Tombol 1-klik di pojok kanan atas *Executive Summary* untuk mengunduh 1 file Excel berisi 4 sheet area khusus **DEPO UMUM** (`Jabodetabek`: `01-DKI, 02-BANTEN, 03-BODEBEK`; `Jabar`: `11-JABAR SELATAN, 13-JABAR UTARA, 15-JABAR TENGAH`; `Jateng`: `21-JATENG UTARA, 22-JATENG BARAT, 23-JATENG SELATAN`; `Jatim`: `31-JATIM UTARA, 32-JATIM TENGAH, 33-JATIM SELATAN`) + 1 sheet `Panduan & Logic Suggest`.
                 * **4 Kartu KPI Utama:** Menampilkan jumlah **Unique SKU**, serta total **Norm (KRT)**, **Stock (KRT)**, **GIT Transfer (KRT)**, dan **Availability (%)** untuk gabungan *LDC + Depo + Agen*, khusus *LDC*, dan khusus *DEPO Umum & SPM*.
                 * **Trend BPR (7 Hari & 30 Hari MTD):** Memantau pergerakan historis hingga Tanggal Analisis yang dipilih. Metrik dapat diganti antara **Komposisi BPR Color (%)**, **Stock**, **Norm**, dan **Availability Stock**.
+                * **Top 10 Depo & Agen Under / Over Availability:** Menampilkan peringkat 10 Depo & Agen dengan rasio *Availability Stock* (`Total Stock / Total Norm`) terendah (`< 100%`) dan tertinggi (`> 100%`).
                 * **✨ AI Executive Summary & Rekomendasi:** Menghasilkan 4 poin ringkasan dan prioritas tindakan berbasis AI yang 100% dinamis mengikuti filter aktif.
-                * **▶️ Auto-Slide (Mode TV / Monitor Briefing):** Masuk ke tampilan layar penuh (*Full Screen*) yang memutar otomatis tampilan `ALL → LDC → DEPO UMUM → DEPO SPM → AGEN UMUM` setiap 20 detik, menampilkan KPI, Trend BPR, BPR Color, serta grafik Top 10 Depo & Agen Shortage & Excess dalam satu layar penuh.
+                * **▶️ Auto-Slide (Mode TV / Monitor Briefing):** Masuk ke tampilan layar penuh (*Full Screen*) yang memutar otomatis tampilan `ALL → LDC → DEPO UMUM → DEPO SPM → AGEN UMUM` setiap 20 detik, menampilkan KPI, Trend BPR, BPR Color, serta grafik Top 10 Depo & Agen Under & Over Availability dalam satu layar penuh.
                 * **Download Excel Tren BPR:** Menarik gabungan data historis multi-tanggal ke dalam 1 file `.xlsx` ber-styling. Klik **🚀 Submit & Export** untuk memproses penarikan data sesuai rentang tanggal yang dipilih.
                 * **Upload Data BPR:** Khusus admin (dilindungi password) untuk mengunggah file Excel BPR harian dan mengonversinya otomatis menjadi file Parquet di Google Drive dengan **pagar anti-duplikat**.
                 """
@@ -3581,22 +3582,76 @@ else:
                 trigger_app_rerun()
 
 
-    def render_top10_depo_bar_section(
+    def render_top10_depo_avail_bar_section(
         sub_df: pd.DataFrame,
-        cats: list,
         mode: str,
         chart_key: str,
         chart_height: int = 320,
-        right_margin: int = 92,
+        right_margin: int = 72,
     ):
-        """Grafik horizontal bar Top 10 Depo & Agen berdasarkan jumlah titik Shortage atau Excess."""
-        bar_color = "#DC2626" if mode == "shortage" else COLORS["LightBrown"]
-        cat_label = "Shortage (Black & Green)" if mode == "shortage" else "Excess (Light Brown, Brown & Dark Grey)"
-
+        """
+        Grafik horizontal bar Top 10 Depo & Agen berdasarkan Availability Stock (Total Stock / Total Norm * 100%).
+        - mode == 'under': Availability < 100% diurutkan dari terendah ke tertinggi
+        - mode == 'over': Availability > 100% diurutkan dari tertinggi ke terendah
+        """
         if not sub_df.empty:
-            cand = sub_df[(~sub_df["_excluded"]) & (sub_df["_color"].isin(cats))].copy()
+            act_df = sub_df[~sub_df["_excluded"]].copy()
         else:
-            cand = pd.DataFrame()
+            act_df = pd.DataFrame()
+
+        if act_df.empty:
+            fig_empty = go.Figure(data=[go.Bar(x=[], y=[], orientation="h")])
+            fig_empty.update_layout(
+                showlegend=False,
+                margin=dict(t=8, b=8, l=8, r=right_margin),
+                height=chart_height,
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                xaxis=dict(range=[0, 100], ticksuffix="%", showgrid=False, zeroline=False),
+                yaxis=dict(showgrid=False),
+            )
+            st.plotly_chart(fig_empty, use_container_width=True, key=chart_key)
+            return
+
+        act_df["_dest_clean"] = act_df["Destination"].replace("", "(Blank)")
+        agg = (
+            act_df.groupby("_dest_clean", as_index=False)
+            .agg(Norm=("Norm", "sum"), Stock=("Stock", "sum"))
+            .rename(columns={"_dest_clean": "Destination"})
+        )
+        agg = agg[agg["Norm"] > 0].copy()
+
+        if agg.empty:
+            fig_empty = go.Figure(data=[go.Bar(x=[], y=[], orientation="h")])
+            fig_empty.update_layout(
+                showlegend=False,
+                margin=dict(t=8, b=8, l=8, r=right_margin),
+                height=chart_height,
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                xaxis=dict(range=[0, 100], ticksuffix="%", showgrid=False, zeroline=False),
+                yaxis=dict(showgrid=False),
+            )
+            st.plotly_chart(fig_empty, use_container_width=True, key=chart_key)
+            return
+
+        agg["Availability"] = (agg["Stock"] / agg["Norm"]) * 100.0
+        agg["Diff"] = agg["Stock"] - agg["Norm"]
+
+        if mode == "under":
+            cand = (
+                agg[agg["Availability"] < 100.0]
+                .sort_values(["Availability", "Diff", "Destination"], ascending=[True, True, True])
+                .head(10)
+                .reset_index(drop=True)
+            )
+        else:
+            cand = (
+                agg[agg["Availability"] > 100.0]
+                .sort_values(["Availability", "Diff", "Destination"], ascending=[False, False, True])
+                .head(10)
+                .reset_index(drop=True)
+            )
 
         if cand.empty:
             fig_empty = go.Figure(data=[go.Bar(x=[], y=[], orientation="h")])
@@ -3606,58 +3661,41 @@ else:
                 height=chart_height,
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="rgba(0,0,0,0)",
-                xaxis=dict(range=[0, 10], showgrid=False, zeroline=False),
+                xaxis=dict(range=[0, 100], ticksuffix="%", showgrid=False, zeroline=False),
                 yaxis=dict(showgrid=False),
             )
             st.plotly_chart(fig_empty, use_container_width=True, key=chart_key)
             return
 
-        cand["_dest_clean"] = cand["Destination"].replace("", "(Blank)")
-        agg = (
-            cand.groupby("_dest_clean", as_index=False)
-            .size()
-            .rename(columns={"_dest_clean": "Destination", "size": "Titik"})
-            .sort_values(["Titik", "Destination"], ascending=[False, True])
-            .reset_index(drop=True)
-        )
-        total_pts = int(agg["Titik"].sum())
-        top10 = agg.head(10).copy()
-        top10["Pct"] = (top10["Titik"] / total_pts * 100.0) if total_pts > 0 else 0.0
-        top10["LabelText"] = top10.apply(
-            lambda r: f"{r['Pct']:.1f}% | {int(r['Titik']):,}", axis=1
-        )
-
-        # Rincian jumlah titik per warna untuk hover tooltip
-        color_breakdown_map = {}
-        for dest_val, grp_d in cand[cand["_dest_clean"].isin(set(top10["Destination"]))].groupby("_dest_clean"):
-            parts = []
-            for c_item in cats:
-                cnt_item = int((grp_d["_color"] == c_item).sum())
-                if cnt_item > 0:
-                    parts.append(f"{LABEL.get(c_item, c_item)}: {cnt_item:,}")
-            color_breakdown_map[dest_val] = " • ".join(parts) if parts else "-"
-
-        custom_hover = [color_breakdown_map.get(d, "-") for d in top10["Destination"]]
-        max_x = int(top10["Titik"].max()) if not top10.empty else 0
+        bar_colors = [
+            COLORS.get(bp_color_calc(float(r["Stock"]), float(r["Norm"])), "#0284C7")
+            for _, r in cand.iterrows()
+        ]
+        bar_labels = [f"{v:.1f}%" for v in cand["Availability"]]
+        custom_hover = list(zip(cand["Stock"], cand["Norm"], cand["Diff"]))
+        max_x = float(cand["Availability"].max()) if not cand.empty else 0.0
+        x_upper = max(105.0, max_x * 1.24) if mode == "under" else (max_x * 1.24 if max_x > 0 else 120.0)
 
         fig = go.Figure(
             data=[
                 go.Bar(
-                    x=top10["Titik"],
-                    y=top10["Destination"],
+                    x=cand["Availability"],
+                    y=cand["Destination"],
                     orientation="h",
-                    text=top10["LabelText"],
+                    text=bar_labels,
                     textposition="outside",
                     cliponaxis=False,
                     customdata=custom_hover,
                     marker=dict(
-                        color=bar_color,
+                        color=bar_colors,
                         line=dict(color="rgba(128,128,128,0.5)", width=1),
                     ),
                     hovertemplate=(
-                        f"<b>%{{y}}</b><br>"
-                        f"Kontribusi {cat_label}: %{{text}}<br>"
-                        "Rincian: %{customdata}"
+                        "<b>%{y}</b><br>"
+                        "Availability Stock: <b>%{x:.1f}%</b><br>"
+                        "Total Stock: %{customdata[0]:,.0f} KRT<br>"
+                        "Total Norm: %{customdata[1]:,.0f} KRT<br>"
+                        "Selisih vs Norm: %{customdata[2]:+,.0f} KRT"
                         "<extra></extra>"
                     ),
                 )
@@ -3670,7 +3708,8 @@ else:
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
             xaxis=dict(
-                range=[0, max_x * 1.36 if max_x > 0 else 10],
+                range=[0, x_upper],
+                ticksuffix="%",
                 showgrid=False,
                 zeroline=False,
             ),
@@ -4004,33 +4043,31 @@ else:
                     st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk DEPO Umum, DEPO SPM & AGEN Umum. Klik warna untuk Top 10 Depo & Agen.")
                     render_bpr_bar_section(depo_agen_df, "Depo & Agen", depo_agen_groups, f"bar_depo{key_suffix}")
 
-        # Baris 3: Top 10 Depo & Agen Shortage & Excess (Tampil di Mode Normal MAUPUN Slideshow)
+        # Baris 3: Top 10 Depo & Agen Under & Over Availability Stock (Tampil di Mode Normal MAUPUN Slideshow)
         depo_bar_h = 250 if slideshow_mode else 320
-        depo_bar_rm = 78 if slideshow_mode else 92
+        depo_bar_rm = 66 if slideshow_mode else 74
         db1, db2 = st.columns(2)
         with db1:
             with st.container(border=True):
-                st.markdown("**Top 10 Depo & Agen Shortage**")
+                st.markdown("**Top 10 Depo & Agen Under Availability**")
                 if not slideshow_mode:
-                    st.caption("Black & Green • 10 Depo/Agen dengan jumlah titik Shortage terbanyak (% | Jumlah Titik).")
-                render_top10_depo_bar_section(
+                    st.caption("Availability < 100% • 10 Depo/Agen dengan rasio Total Stock / Total Norm terendah.")
+                render_top10_depo_avail_bar_section(
                     depo_agen_df,
-                    ["Black", "Green"],
-                    "shortage",
-                    f"bar_top10_depo_shortage{key_suffix}",
+                    "under",
+                    f"bar_top10_depo_under_avail{key_suffix}",
                     chart_height=depo_bar_h,
                     right_margin=depo_bar_rm,
                 )
         with db2:
             with st.container(border=True):
-                st.markdown("**Top 10 Depo & Agen Excess**")
+                st.markdown("**Top 10 Depo & Agen Over Availability**")
                 if not slideshow_mode:
-                    st.caption("Light Brown, Brown & Dark Grey • 10 Depo/Agen dengan jumlah titik Excess terbanyak (% | Jumlah Titik).")
-                render_top10_depo_bar_section(
+                    st.caption("Availability > 100% • 10 Depo/Agen dengan rasio Total Stock / Total Norm tertinggi.")
+                render_top10_depo_avail_bar_section(
                     depo_agen_df,
-                    ["LightBrown", "Brown", "DarkGrey"],
-                    "excess",
-                    f"bar_top10_depo_excess{key_suffix}",
+                    "over",
+                    f"bar_top10_depo_over_avail{key_suffix}",
                     chart_height=depo_bar_h,
                     right_margin=depo_bar_rm,
                 )
