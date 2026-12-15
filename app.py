@@ -26,7 +26,7 @@ except ImportError:
 # 1. KONFIGURASI GLOBAL, SAKLAR MENU, LOGO & PALET WARNA
 # ==============================================================================
 OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
-SCHEMA_VERSION = "v17_exact_wilayah_jabodetabek"
+SCHEMA_VERSION = "v19_top10_depo_bar_charts"
 
 # Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
 SHOW_STANDALONE_INTERSWITCH_MENU = False
@@ -346,7 +346,7 @@ def _validate_ymd(y: int, m: int, d: int) -> str | None:
 
 def parse_date_from_filename(fname: str) -> str | None:
     """
-    Ekstrak tanggal kalender YYYY-MM-DD murni dari NAMA FILE Parquet
+    Ekstrak tanggal kalender YYYY-MM-DD murni dari NAMA FILE
     (misal BPR_ALL _2026-12-11.parquet -> 2026-12-11), tanpa bergantung pada modifiedTime.
     """
     s = str(fname or "")
@@ -592,8 +592,8 @@ def parse_excel_or_csv_buffer(buffer: io.BytesIO, fname: str):
     return xl.parse(sheet_used, header=1), sheet_used
 
 
-def extract_bpr_date_label(df: pd.DataFrame) -> str:
-    """Mengambil tanggal dari kolom BPRDate untuk penamaan file BPR_ALL _(TANGGAL)."""
+def extract_bpr_date_label(df: pd.DataFrame, fallback_filename: str = "") -> str:
+    """Mengambil tanggal dari kolom BPRDate, dengan fallback ke tanggal pada nama file Excel sebelum tanggal hari ini."""
     if "BPRDate" in df.columns:
         valid_dates = df["BPRDate"].dropna().astype(str).str.strip()
         valid_dates = valid_dates[valid_dates != ""]
@@ -605,6 +605,9 @@ def extract_bpr_date_label(df: pd.DataFrame) -> str:
             safe_str = re.sub(r'[\\/:*?"<>|]+', "-", first_val)
             if safe_str:
                 return safe_str
+    from_fname = parse_date_from_filename(fallback_filename)
+    if from_fname:
+        return from_fname
     return datetime.now().strftime("%Y-%m-%d")
 
 
@@ -629,7 +632,12 @@ def inspect_uploaded_excel_cached(file_bytes: bytes, file_name: str, _schema_v: 
         clean_df = standardize_bpr_dataframe(raw_df)
         if clean_df.empty:
             return {"ok": False, "error": "File Excel kosong atau tidak memiliki baris data BPR yang valid."}
-        bpr_date_str = extract_bpr_date_label(clean_df)
+        bpr_date_str = extract_bpr_date_label(clean_df, fallback_filename=file_name)
+        clean_df["BPRDate"] = np.where(
+            clean_df["BPRDate"].astype(str).str.strip() == "",
+            bpr_date_str,
+            clean_df["BPRDate"],
+        )
         content_hash = compute_bpr_content_fingerprint(clean_df)
         dup_removed = int(clean_df.attrs.get("dup_rows_removed", 0))
         return {
@@ -1767,7 +1775,6 @@ def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list):
                 if idx % 2 == 1:
                     c.fill = zebra_fill
 
-    # 1. Ringkasan Rekap 4 Sheet Area
     _add_section_header(
         "1. RINGKASAN CAKUPAN AREA & REKAP SUGGEST INTERSWITCH (KHUSUS DEPO UMUM)",
         ["Nama Sheet", "Cakupan Wilayah Kriteria", "Ringkasan Hasil Suggest pada Tanggal BPR Ini"],
@@ -1775,7 +1782,6 @@ def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list):
     _add_rows(area_stats)
     ws.append([])
 
-    # 2. Cara Kerja Logic Suggest Interswitch
     _add_section_header(
         "2. CARA KERJA LOGIC SUGGEST INTERSWITCH (ALGORITMA 2-TIER)",
         ["Komponen Logic", "Aturan / Rumus Perhitungan", "Penjelasan Operasional di Lapangan"],
@@ -1810,7 +1816,6 @@ def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list):
     _add_rows(logic_rows)
     ws.append([])
 
-    # 3. Cara Membaca Data pada Sheet Area
     _add_section_header(
         "3. CARA MEMBACA KOLOM DATA PADA TIAP SHEET AREA",
         ["Nama Kolom", "Format / Contoh Isi", "Cara Membaca & Tindakan Koor Wilayah"],
@@ -1855,7 +1860,6 @@ def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list):
     _add_rows(read_rows)
     ws.append([])
 
-    # 4. Kamus Warna BPR
     _add_section_header(
         "4. KAMUS WARNA PHYSICAL BP (STOCK / NORM)",
         ["Warna BPR", "Rentang Rasio (Stock / Norm)", "Arti Kondisi Stok"],
@@ -1904,7 +1908,6 @@ def build_batch_interswitch_multisheet_excel(
     full_df, _, _ = load_bpr_file_by_id(file_id, fname, mod_time, _schema_v=_schema_v)
     full_df = ensure_bpr_schema(full_df)
 
-    # Kunci lokasi hanya DEPO UMUM
     depo_umum_df = full_df[full_df["_loc_group"] == "DEPO UMUM"].copy()
     inter_umum = run_interswitch_2tier(depo_umum_df)
 
@@ -2244,6 +2247,10 @@ if "upload_feedback" not in st.session_state:
     st.session_state.upload_feedback = None
 if "upload_authorized" not in st.session_state:
     st.session_state.upload_authorized = False
+if "uploader_nonce" not in st.session_state:
+    st.session_state.uploader_nonce = 0
+if "last_uploader_file_sig" not in st.session_state:
+    st.session_state.last_uploader_file_sig = None
 if "auto_slide_active" not in st.session_state:
     st.session_state.auto_slide_active = False
 if "auto_slide_idx" not in st.session_state:
@@ -2545,6 +2552,7 @@ if st.session_state.active_view == "Upload Data BPR":
                 "Pilih atau drag file Excel BPR ke sini",
                 type=["xlsx", "xls"],
                 label_visibility="collapsed",
+                key=f"bpr_excel_uploader_{st.session_state.uploader_nonce}",
             )
 
             can_submit_upload = True
@@ -2554,6 +2562,11 @@ if st.session_state.active_view == "Upload Data BPR":
             inspected_info = None
 
             if uploaded_excel is not None:
+                curr_file_sig = (uploaded_excel.name, uploaded_excel.size)
+                if st.session_state.last_uploader_file_sig != curr_file_sig:
+                    st.session_state.last_uploader_file_sig = curr_file_sig
+                    st.session_state.upload_feedback = None
+
                 inspected_info = inspect_uploaded_excel_cached(
                     uploaded_excel.getvalue(), uploaded_excel.name, _schema_v=SCHEMA_VERSION
                 )
@@ -2609,6 +2622,8 @@ if st.session_state.active_view == "Upload Data BPR":
                                 key=f"confirm_overwrite_{cand_date}_{cand_hash[:8]}",
                             )
                             can_submit_upload = overwrite_checked
+            else:
+                st.session_state.last_uploader_file_sig = None
 
             if st.button(
                 "🚀 Upload dan Convert File Excel",
@@ -2638,7 +2653,14 @@ if st.session_state.active_view == "Upload Data BPR":
                             raw_xl_df, sheet_xl = parse_excel_or_csv_buffer(buf_xl, uploaded_excel.name)
                             clean_xl_df = standardize_bpr_dataframe(raw_xl_df)
                             dup_cleaned = int(clean_xl_df.attrs.get("dup_rows_removed", 0))
-                            bpr_date_str = extract_bpr_date_label(clean_xl_df)
+                            bpr_date_str = extract_bpr_date_label(
+                                clean_xl_df, fallback_filename=uploaded_excel.name
+                            )
+                            clean_xl_df["BPRDate"] = np.where(
+                                clean_xl_df["BPRDate"].astype(str).str.strip() == "",
+                                bpr_date_str,
+                                clean_xl_df["BPRDate"],
+                            )
                             content_sha = compute_bpr_content_fingerprint(clean_xl_df)
                             pq_name = f"BPR_ALL _{bpr_date_str}.parquet"
                             pq_bytes = convert_df_to_parquet_bytes(clean_xl_df)
@@ -2660,6 +2682,9 @@ if st.session_state.active_view == "Upload Data BPR":
                             st.session_state.cat_show_inter = False
                             st.session_state.trend_export_payload = None
                             st.session_state.ai_exec_state = None
+                            st.session_state.uploader_nonce += 1
+                            st.session_state.last_uploader_file_sig = None
+
                             dup_msg = f" ({dup_cleaned:,} baris duplikat dibersihkan)" if dup_cleaned > 0 else ""
                             st.session_state.upload_feedback = (
                                 "success",
@@ -2972,7 +2997,7 @@ elif st.session_state.active_view == "How To Use":
                 * **4 Kartu KPI Utama:** Menampilkan jumlah **Unique SKU**, serta total **Norm (KRT)**, **Stock (KRT)**, **GIT Transfer (KRT)**, dan **Availability (%)** untuk gabungan *LDC + Depo + Agen*, khusus *LDC*, dan khusus *DEPO Umum & SPM*.
                 * **Trend BPR (7 Hari & 30 Hari MTD):** Memantau pergerakan historis hingga Tanggal Analisis yang dipilih. Metrik dapat diganti antara **Komposisi BPR Color (%)**, **Stock**, **Norm**, dan **Availability Stock**.
                 * **✨ AI Executive Summary & Rekomendasi:** Menghasilkan 4 poin ringkasan dan prioritas tindakan berbasis AI yang 100% dinamis mengikuti filter aktif.
-                * **▶️ Auto-Slide (Mode TV / Monitor Briefing):** Masuk ke tampilan layar penuh (*Full Screen*) yang memutar otomatis tampilan `ALL → LDC → DEPO UMUM → DEPO SPM → AGEN UMUM` setiap 20 detik.
+                * **▶️ Auto-Slide (Mode TV / Monitor Briefing):** Masuk ke tampilan layar penuh (*Full Screen*) yang memutar otomatis tampilan `ALL → LDC → DEPO UMUM → DEPO SPM → AGEN UMUM` setiap 20 detik, menampilkan KPI, Trend BPR, BPR Color, serta grafik Top 10 Depo & Agen Shortage & Excess dalam satu layar penuh.
                 * **Download Excel Tren BPR:** Menarik gabungan data historis multi-tanggal ke dalam 1 file `.xlsx` ber-styling. Klik **🚀 Submit & Export** untuk memproses penarikan data sesuai rentang tanggal yang dipilih.
                 * **Upload Data BPR:** Khusus admin (dilindungi password) untuk mengunggah file Excel BPR harian dan mengonversinya otomatis menjadi file Parquet di Google Drive dengan **pagar anti-duplikat**.
                 """
@@ -3556,6 +3581,107 @@ else:
                 trigger_app_rerun()
 
 
+    def render_top10_depo_bar_section(
+        sub_df: pd.DataFrame,
+        cats: list,
+        mode: str,
+        chart_key: str,
+        chart_height: int = 320,
+        right_margin: int = 92,
+    ):
+        """Grafik horizontal bar Top 10 Depo & Agen berdasarkan jumlah titik Shortage atau Excess."""
+        bar_color = "#DC2626" if mode == "shortage" else COLORS["LightBrown"]
+        cat_label = "Shortage (Black & Green)" if mode == "shortage" else "Excess (Light Brown, Brown & Dark Grey)"
+
+        if not sub_df.empty:
+            cand = sub_df[(~sub_df["_excluded"]) & (sub_df["_color"].isin(cats))].copy()
+        else:
+            cand = pd.DataFrame()
+
+        if cand.empty:
+            fig_empty = go.Figure(data=[go.Bar(x=[], y=[], orientation="h")])
+            fig_empty.update_layout(
+                showlegend=False,
+                margin=dict(t=8, b=8, l=8, r=right_margin),
+                height=chart_height,
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                xaxis=dict(range=[0, 10], showgrid=False, zeroline=False),
+                yaxis=dict(showgrid=False),
+            )
+            st.plotly_chart(fig_empty, use_container_width=True, key=chart_key)
+            return
+
+        cand["_dest_clean"] = cand["Destination"].replace("", "(Blank)")
+        agg = (
+            cand.groupby("_dest_clean", as_index=False)
+            .size()
+            .rename(columns={"_dest_clean": "Destination", "size": "Titik"})
+            .sort_values(["Titik", "Destination"], ascending=[False, True])
+            .reset_index(drop=True)
+        )
+        total_pts = int(agg["Titik"].sum())
+        top10 = agg.head(10).copy()
+        top10["Pct"] = (top10["Titik"] / total_pts * 100.0) if total_pts > 0 else 0.0
+        top10["LabelText"] = top10.apply(
+            lambda r: f"{r['Pct']:.1f}% | {int(r['Titik']):,}", axis=1
+        )
+
+        # Rincian jumlah titik per warna untuk hover tooltip
+        color_breakdown_map = {}
+        for dest_val, grp_d in cand[cand["_dest_clean"].isin(set(top10["Destination"]))].groupby("_dest_clean"):
+            parts = []
+            for c_item in cats:
+                cnt_item = int((grp_d["_color"] == c_item).sum())
+                if cnt_item > 0:
+                    parts.append(f"{LABEL.get(c_item, c_item)}: {cnt_item:,}")
+            color_breakdown_map[dest_val] = " • ".join(parts) if parts else "-"
+
+        custom_hover = [color_breakdown_map.get(d, "-") for d in top10["Destination"]]
+        max_x = int(top10["Titik"].max()) if not top10.empty else 0
+
+        fig = go.Figure(
+            data=[
+                go.Bar(
+                    x=top10["Titik"],
+                    y=top10["Destination"],
+                    orientation="h",
+                    text=top10["LabelText"],
+                    textposition="outside",
+                    cliponaxis=False,
+                    customdata=custom_hover,
+                    marker=dict(
+                        color=bar_color,
+                        line=dict(color="rgba(128,128,128,0.5)", width=1),
+                    ),
+                    hovertemplate=(
+                        f"<b>%{{y}}</b><br>"
+                        f"Kontribusi {cat_label}: %{{text}}<br>"
+                        "Rincian: %{customdata}"
+                        "<extra></extra>"
+                    ),
+                )
+            ]
+        )
+        fig.update_layout(
+            showlegend=False,
+            margin=dict(t=8, b=8, l=8, r=right_margin),
+            height=chart_height,
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            xaxis=dict(
+                range=[0, max_x * 1.36 if max_x > 0 else 10],
+                showgrid=False,
+                zeroline=False,
+            ),
+            yaxis=dict(
+                autorange="reversed",
+                showgrid=False,
+            ),
+        )
+        st.plotly_chart(fig, use_container_width=True, key=chart_key)
+
+
     def render_top10_table(sub_df: pd.DataFrame, cats: list, mode: str, table_height: int | None = None):
         metric_col = "Qty Shortage (KRT)" if mode == "shortage" else "Qty Excess (KRT)"
         df_kwargs = {"hide_index": True, "use_container_width": True}
@@ -3838,7 +3964,7 @@ else:
                 render_trend_section(
                     trend_df,
                     key_suffix=key_suffix,
-                    chart_height=275,
+                    chart_height=250,
                     compact_header=True,
                 )
             with c_ldc:
@@ -3849,7 +3975,7 @@ else:
                         "LDC",
                         ldc_groups,
                         f"bar_ldc{key_suffix}",
-                        chart_height=275,
+                        chart_height=250,
                         right_margin=72,
                     )
             with c_depo:
@@ -3860,7 +3986,7 @@ else:
                         "Depo & Agen",
                         depo_agen_groups,
                         f"bar_depo{key_suffix}",
-                        chart_height=275,
+                        chart_height=250,
                         right_margin=72,
                     )
         else:
@@ -3878,35 +4004,62 @@ else:
                     st.caption("Distribusi Physical BP Color (% | Jumlah Titik) untuk DEPO Umum, DEPO SPM & AGEN Umum. Klik warna untuk Top 10 Depo & Agen.")
                     render_bpr_bar_section(depo_agen_df, "Depo & Agen", depo_agen_groups, f"bar_depo{key_suffix}")
 
-        # Tabel Top 10 Shortage & Excess
-        tbl_h = 230 if slideshow_mode else None
-        t1, t2 = st.columns(2)
-        with t1:
+        # Baris 3: Top 10 Depo & Agen Shortage & Excess (Tampil di Mode Normal MAUPUN Slideshow)
+        depo_bar_h = 250 if slideshow_mode else 320
+        depo_bar_rm = 78 if slideshow_mode else 92
+        db1, db2 = st.columns(2)
+        with db1:
             with st.container(border=True):
-                st.markdown("**Top 10 Shortage Stock at LDC**")
+                st.markdown("**Top 10 Depo & Agen Shortage**")
                 if not slideshow_mode:
-                    st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
-                render_top10_table(ldc_df, ["Black", "Green"], "shortage", table_height=tbl_h)
-        with t2:
+                    st.caption("Black & Green • 10 Depo/Agen dengan jumlah titik Shortage terbanyak (% | Jumlah Titik).")
+                render_top10_depo_bar_section(
+                    depo_agen_df,
+                    ["Black", "Green"],
+                    "shortage",
+                    f"bar_top10_depo_shortage{key_suffix}",
+                    chart_height=depo_bar_h,
+                    right_margin=depo_bar_rm,
+                )
+        with db2:
             with st.container(border=True):
-                st.markdown("**Top 10 Shortage Stock at Depo & Agen**")
+                st.markdown("**Top 10 Depo & Agen Excess**")
                 if not slideshow_mode:
-                    st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
-                render_top10_table(depo_agen_df, ["Black", "Green"], "shortage", table_height=tbl_h)
+                    st.caption("Light Brown, Brown & Dark Grey • 10 Depo/Agen dengan jumlah titik Excess terbanyak (% | Jumlah Titik).")
+                render_top10_depo_bar_section(
+                    depo_agen_df,
+                    ["LightBrown", "Brown", "DarkGrey"],
+                    "excess",
+                    f"bar_top10_depo_excess{key_suffix}",
+                    chart_height=depo_bar_h,
+                    right_margin=depo_bar_rm,
+                )
 
-        t3, t4 = st.columns(2)
-        with t3:
-            with st.container(border=True):
-                st.markdown("**Top 10 Excess Stock at LDC**")
-                if not slideshow_mode:
+        # Baris 4: Tabel Top 10 Item Shortage & Excess (HANYA di Mode Normal, disembunyikan di Slideshow)
+        if not slideshow_mode:
+            t1, t2 = st.columns(2)
+            with t1:
+                with st.container(border=True):
+                    st.markdown("**Top 10 Shortage Stock at LDC**")
+                    st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                    render_top10_table(ldc_df, ["Black", "Green"], "shortage")
+            with t2:
+                with st.container(border=True):
+                    st.markdown("**Top 10 Shortage Stock at Depo & Agen**")
+                    st.caption("Black & Green • 10 SKU-Lokasi teratas berdasarkan gap terhadap Norm.")
+                    render_top10_table(depo_agen_df, ["Black", "Green"], "shortage")
+
+            t3, t4 = st.columns(2)
+            with t3:
+                with st.container(border=True):
+                    st.markdown("**Top 10 Excess Stock at LDC**")
                     st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
-                render_top10_table(ldc_df, ["LightBrown", "Brown", "DarkGrey"], "excess", table_height=tbl_h)
-        with t4:
-            with st.container(border=True):
-                st.markdown("**Top 10 Excess Stock at Depo & Agen**")
-                if not slideshow_mode:
+                    render_top10_table(ldc_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
+            with t4:
+                with st.container(border=True):
+                    st.markdown("**Top 10 Excess Stock at Depo & Agen**")
                     st.caption("Light Brown, Brown & Dark Grey • 10 SKU-Lokasi teratas berdasarkan excess.")
-                render_top10_table(depo_agen_df, ["LightBrown", "Brown", "DarkGrey"], "excess", table_height=tbl_h)
+                    render_top10_table(depo_agen_df, ["LightBrown", "Brown", "DarkGrey"], "excess")
 
     # ==========================================================================
     # VIEW 1: EXECUTIVE SUMMARY (MODE NORMAL VS MODE AUTO-SLIDE LOOPING 20 DETIK)
