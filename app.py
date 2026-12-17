@@ -35,10 +35,10 @@ from excel_export import (
 )
 from interswitch import (
     filter_interswitch_df,
+    format_interswitch_display_df,
     format_interswitch_filter_summary,
     get_cached_interswitch,
     run_interswitch_2tier,
-    style_interswitch_df,
 )
 from ui_views import (
     open_avail_items_popup,
@@ -94,11 +94,9 @@ DEFAULTS = {
     "popup_color": None,
     "popup_scope_title": None,
     "popup_loc_groups": [],
-    "popup_dests": [],
-    "popup_ms_rev": 0,
+    "popup_dest": None,
     "popup_show_inter": False,
     "avail_popup_trigger": False,
-    "avail_popup_show_inter": False,
     "batch_inter_popup_trigger": False,
     "inter_generated_date": None,
     "avail_popup_dest": None,
@@ -215,11 +213,8 @@ if not is_fullscreen_kiosk:
             st.session_state.popup_trigger = False
             st.session_state.avail_popup_trigger = False
             st.session_state.batch_inter_popup_trigger = False
-            st.session_state.popup_dests = []
-            st.session_state.popup_ms_rev += 1
-            st.session_state.popup_chart_rev += 1
+            st.session_state.popup_dest = None
             st.session_state.popup_show_inter = False
-            st.session_state.avail_popup_show_inter = False
             st.session_state.cat_show_inter = False
             if selected_menu != "Executive Summary":
                 st.session_state.auto_slide_active = False
@@ -313,11 +308,8 @@ if col_reset is not None and not is_special_menu:
             st.session_state.popup_trigger = False
             st.session_state.avail_popup_trigger = False
             st.session_state.batch_inter_popup_trigger = False
-            st.session_state.popup_dests = []
-            st.session_state.popup_ms_rev += 1
-            st.session_state.popup_chart_rev += 1
+            st.session_state.popup_dest = None
             st.session_state.popup_show_inter = False
-            st.session_state.avail_popup_show_inter = False
             st.session_state.cat_show_inter = False
             st.session_state.ai_exec_state = None
             st.session_state.ms_lokasi = []
@@ -505,9 +497,6 @@ else:
             scope_title=st.session_state.popup_scope_title,
             loc_groups=st.session_state.popup_loc_groups,
             bpr_date=st.session_state.selected_bpr_date or "-",
-            sel_lokasi=effective_lokasi,
-            sel_wilayah=[] if is_fullscreen_kiosk else st.session_state.ms_wilayah,
-            sel_depo=[] if is_fullscreen_kiosk else st.session_state.ms_depo,
             sel_kelompok=[] if is_fullscreen_kiosk else st.session_state.ms_kelompok,
             sku_query="" if is_fullscreen_kiosk else st.session_state.search_sku,
         )
@@ -518,14 +507,11 @@ else:
         open_avail_items_popup(
             df_scope=df,
             df_full_all=raw_loaded_df,
-            active_meta_info=active_meta,
             selected_dest=st.session_state.avail_popup_dest,
             scope_title=st.session_state.avail_popup_scope,
             loc_groups=st.session_state.avail_popup_loc_groups,
             mode=st.session_state.avail_popup_mode,
             bpr_date=st.session_state.selected_bpr_date or "-",
-            sel_kelompok=[] if is_fullscreen_kiosk else st.session_state.ms_kelompok,
-            sku_query="" if is_fullscreen_kiosk else st.session_state.search_sku,
         )
     elif st.session_state.batch_inter_popup_trigger:
         st.session_state.batch_inter_popup_trigger = False
@@ -790,7 +776,7 @@ else:
                         if inter_filtered.empty:
                             st.info("Tidak ada baris yang cocok dengan filter Tipe Wilayah tersebut.")
                         else:
-                            st.dataframe(style_interswitch_df(inter_filtered), hide_index=True, use_container_width=True, height=420)
+                            st.dataframe(format_interswitch_display_df(inter_filtered), hide_index=True, use_container_width=True, height=420)
 
     # ==========================================================================
     # VIEW 7: INTERSWITCH RECOMMENDATION (AKTIF JIKA SAKLAR = TRUE)
@@ -880,7 +866,7 @@ else:
                     )
 
             if has_inter and not idf_shown.empty:
-                st.dataframe(style_interswitch_df(idf_shown), hide_index=True, use_container_width=True, height=520)
+                st.dataframe(format_interswitch_display_df(idf_shown), hide_index=True, use_container_width=True, height=520)
 
     # ==========================================================================
     # VIEW 8: UNKNOWN DATA

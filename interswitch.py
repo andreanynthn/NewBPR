@@ -3,7 +3,7 @@
 import pandas as pd
 import streamlit as st
 
-from config import COLORS, FONTS, LABEL, SCHEMA_VERSION
+from config import SCHEMA_VERSION
 from data_service import (
     bp_color_calc,
     ensure_bpr_schema,
@@ -252,11 +252,6 @@ def format_interswitch_filter_summary(
     return " | ".join(parts)
 
 
-def _bp_status_label(val: str) -> str:
-    s = str(val or "").strip()
-    return LABEL.get(s, s)
-
-
 def format_interswitch_display_df(idf: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({
         "Tipe Wilayah": idf["Tipe Wilayah"],
@@ -267,49 +262,12 @@ def format_interswitch_display_df(idf: pd.DataFrame) -> pd.DataFrame:
         "Depo Pengirim": idf["Depo Pengirim"],
         "Norm Pengirim (KRT)": idf["Norm Pengirim"].map(lambda x: f"{x:,.0f}"),
         "Stock Pengirim (KRT)": idf["Stock Pengirim"].map(lambda x: f"{x:,.0f}"),
-        "Status Pengirim (As Is)": idf["senderBefore"].map(_bp_status_label),
-        "Status Pengirim (To Be)": idf["senderAfter"].map(_bp_status_label),
+        "Status Pengirim": idf["senderBefore"] + " → " + idf["senderAfter"],
         "Wilayah Tujuan": idf["Wilayah Tujuan"],
         "Depo Tujuan": idf["Depo Tujuan"],
-        "Status Tujuan (As Is)": idf["receiverBefore"].map(_bp_status_label),
-        "Status Tujuan (To Be)": idf["receiverAfter"].map(_bp_status_label),
+        "Status Tujuan": idf["receiverBefore"] + " → " + idf["receiverAfter"],
         "Suggest Interswitch (KRT)": idf["Suggest Interswitch"].map(lambda x: f"{x:,.0f}"),
         "Norm Tujuan (KRT)": idf["Norm Tujuan"].map(lambda x: f"{x:,.0f}"),
         "Stock Tujuan (KRT)": idf["Stock Tujuan"].map(lambda x: f"{x:,.0f}"),
         "GIT Transfer Tujuan (KRT)": idf["GIT Transfer Tujuan"].map(lambda x: f"{x:,.0f}"),
     })
-
-
-def style_interswitch_df(idf: pd.DataFrame):
-    """Mengembalikan Styler tabel preview Interswitch dengan warna exact BPR untuk As Is dan To Be."""
-    if idf is None or idf.empty:
-        return pd.DataFrame()
-    idf_clean = idf.reset_index(drop=True)
-    disp = format_interswitch_display_df(idf_clean)
-
-    col_series_map = {
-        "Status Pengirim (As Is)": idf_clean["senderBefore"],
-        "Status Pengirim (To Be)": idf_clean["senderAfter"],
-        "Status Tujuan (As Is)": idf_clean["receiverBefore"],
-        "Status Tujuan (To Be)": idf_clean["receiverAfter"],
-    }
-    styler = disp.style
-    for col_name, color_series in col_series_map.items():
-        if col_name not in disp.columns:
-            continue
-
-        def _make_styles(s, cs=color_series):
-            out = []
-            for i in s.index:
-                c = str(cs.loc[i] if i in cs.index else "").strip()
-                if c in COLORS:
-                    bg = COLORS[c]
-                    fg = FONTS.get(c, "#FFFFFF")
-                    border = " border: 1px solid #4B5563;" if c == "Black" else ""
-                    out.append(f"background-color: {bg}; color: {fg}; font-weight: bold; text-align: center;{border}")
-                else:
-                    out.append("text-align: center;")
-            return out
-
-        styler = styler.apply(_make_styles, subset=[col_name])
-    return styler
