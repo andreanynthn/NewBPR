@@ -364,7 +364,9 @@ def _populate_interswitch_worksheet(ws, sub_title: str, inter_df: pd.DataFrame, 
     headers = [
         "Tipe Wilayah", "SKU", "SKU Name", "Kelompok Item", "Wilayah Pengirim", "Depo Pengirim",
         "Norm Pengirim (KRT)", "Stock Pengirim (KRT)", "GIT Transfer Pengirim (KRT)",
-        "Status Pengirim", "Wilayah Tujuan", "Depo Tujuan", "Status Tujuan",
+        "Status Pengirim (As Is)", "Status Pengirim (To Be)",
+        "Wilayah Tujuan", "Depo Tujuan",
+        "Status Tujuan (As Is)", "Status Tujuan (To Be)",
         "Suggest Interswitch (KRT)", "Norm Tujuan (KRT)", "Stock Tujuan (KRT)",
         "GIT Transfer Tujuan (KRT)",
     ]
@@ -374,7 +376,7 @@ def _populate_interswitch_worksheet(ws, sub_title: str, inter_df: pd.DataFrame, 
     ws.append(headers)
 
     last_col = len(headers)
-    widths = [24, 14, 38, 22, 20, 34, 17, 17, 21, 24, 20, 34, 24, 23, 17, 17, 21]
+    widths = [24, 14, 38, 22, 20, 34, 17, 17, 21, 19, 19, 20, 34, 19, 19, 23, 17, 17, 21]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
 
@@ -413,15 +415,18 @@ def _populate_interswitch_worksheet(ws, sub_title: str, inter_df: pd.DataFrame, 
             r["Tipe Wilayah"], r["SKU"], r["SKU Name"], r.get("Kelompok Item", ""),
             r["Wilayah Pengirim"], r["Depo Pengirim"],
             r["Norm Pengirim"], r["Stock Pengirim"], r["GIT Transfer Pengirim"],
-            f"{r['senderBefore']} → {r['senderAfter']}",
+            LABEL.get(r["senderBefore"], r["senderBefore"]),
+            LABEL.get(r["senderAfter"], r["senderAfter"]),
             r["Wilayah Tujuan"], r["Depo Tujuan"],
-            f"{r['receiverBefore']} → {r['receiverAfter']}",
+            LABEL.get(r["receiverBefore"], r["receiverBefore"]),
+            LABEL.get(r["receiverAfter"], r["receiverAfter"]),
             r["Suggest Interswitch"], r["Norm Tujuan"], r["Stock Tujuan"],
             r["GIT Transfer Tujuan"],
         ])
 
     last_row = ws.max_row
     ws.auto_filter.ref = f"A3:{openpyxl.utils.get_column_letter(last_col)}{last_row}"
+    ws.freeze_panes = "D4"
 
     same_fill = PatternFill("solid", fgColor="DCFCE7")
     same_font = Font(bold=True, color="166534")
@@ -432,11 +437,17 @@ def _populate_interswitch_worksheet(ws, sub_title: str, inter_df: pd.DataFrame, 
     default_fill = PatternFill("solid", fgColor="D9E1F2")
     default_font = Font(bold=True, color="24364D")
     center_align = Alignment(horizontal="center", vertical="center")
+    status_border = Border(
+        left=Side(style="thin", color="CBD5E1"),
+        right=Side(style="thin", color="CBD5E1"),
+        top=Side(style="thin", color="CBD5E1"),
+        bottom=Side(style="thin", color="CBD5E1"),
+    )
     bp_styles = _prebuild_bp_styles()
 
     for idx_row in range(4, last_row + 1):
         rec = inter_df.iloc[idx_row - 4]
-        for c_num in [7, 8, 9, 14, 15, 16, 17]:
+        for c_num in [7, 8, 9, 16, 17, 18, 19]:
             ws.cell(row=idx_row, column=c_num).number_format = "#,##0"
 
         tipe_cell = ws.cell(row=idx_row, column=1)
@@ -448,14 +459,21 @@ def _populate_interswitch_worksheet(ws, sub_title: str, inter_df: pd.DataFrame, 
             tipe_cell.font = diff_font
         tipe_cell.alignment = center_align
 
-        for col_idx, status_key in [(10, rec["senderAfter"]), (13, rec["receiverAfter"])]:
+        # Tampilkan warna exact BPR untuk AS IS dan TO BE (Pengirim & Tujuan)
+        for col_idx, status_key in [
+            (10, rec["senderBefore"]),
+            (11, rec["senderAfter"]),
+            (14, rec["receiverBefore"]),
+            (15, rec["receiverAfter"]),
+        ]:
             fill_obj, font_obj = bp_styles.get(status_key, (default_fill, default_font))
             cell = ws.cell(row=idx_row, column=col_idx)
             cell.fill = fill_obj
             cell.font = font_obj
             cell.alignment = center_align
+            cell.border = status_border
 
-        qty_cell = ws.cell(row=idx_row, column=14)
+        qty_cell = ws.cell(row=idx_row, column=16)
         qty_cell.fill = qty_fill
         qty_cell.font = qty_font
 
@@ -593,9 +611,9 @@ def _populate_interswitch_guide_sheet(ws, bpr_date: str, area_stats: list, filte
     _add_rows([
         ["Tipe Wilayah", "Wilayah yang Sama / Beda Wilayah (1 Provinsi)", "Prioritaskan eksekusi 'Wilayah yang Sama' terlebih dahulu."],
         ["Depo Pengirim & Stock Pengirim", "DP BANDUNG | Stock Pengirim: 1,250 KRT", "Stok fisik awal sesuai BPR. Total kirim per pengirim tetap dibatasi agar sisa >= 133% Norm."],
-        ["Status Pengirim", "DarkGrey → Blue", "Simulasi warna BPR Depo Pengirim sebelum & sesudah kirim."],
+        ["Status Pengirim (As Is / To Be)", "Dark Grey | Light Brown", "Dua kolom terpisah dengan warna BPR asli sebelum kirim (As Is) dan sesudah kirim (To Be)."],
         ["Depo Tujuan & Stock Tujuan", "DP GARUT | Stock Tujuan: 0 KRT", "Depo penerima yang sedang stockout (Black) atau kritis (Green)."],
-        ["Status Tujuan", "Black → Red", "Simulasi peningkatan warna BPR Depo Tujuan setelah menerima transfer."],
+        ["Status Tujuan (As Is / To Be)", "Black | Red", "Dua kolom terpisah dengan warna BPR asli sebelum terima (As Is) dan sesudah terima (To Be)."],
         ["Suggest Interswitch (KRT)", "240 KRT", "Jumlah karton yang direkomendasikan untuk ditransfer."],
         ["GIT Transfer Pengirim / Tujuan", "0 KRT / 150 KRT", "Barang dalam perjalanan saat data BPR ditarik."],
     ])
@@ -712,3 +730,47 @@ def build_batch_interswitch_multisheet_excel(
     wb.save(buf)
     buf.seek(0)
     return buf.getvalue()
+
+
+@st.cache_data(ttl=3600, max_entries=16, show_spinner=False)
+def build_detail_with_ldc_source_excel_cached(
+    file_id: str,
+    fname: str,
+    mod_time: str,
+    bpr_date: str,
+    loc_groups: tuple,
+    active_color: str,
+    sel_dests: tuple,
+    sel_lokasi: tuple = (),
+    sel_wilayah: tuple = (),
+    sel_depo: tuple = (),
+    sel_kelompok: tuple = (),
+    sku_query: str = "",
+    title_label: str = "Detail BPR + Stok LDC Source",
+    include_ldc_matrix: bool = True,
+    _schema_v: str = SCHEMA_VERSION,
+) -> bytes:
+    """Wrapper ter-cache untuk download Detail + Stok LDC Source agar interaksi pop-up cepat & hemat RAM."""
+    from data_service import apply_all_cross_filters
+
+    full_df, _, _ = load_bpr_file_by_id(file_id, fname, mod_time, _schema_v=_schema_v)
+    full_df = ensure_bpr_schema(full_df)
+    eff_locs = [g for g in loc_groups if g in set(sel_lokasi)] if sel_lokasi else list(loc_groups)
+    scoped = apply_all_cross_filters(
+        full_df,
+        eff_locs,
+        list(sel_wilayah),
+        list(sel_depo),
+        list(sel_kelompok),
+        sku_query,
+    )
+    sub = scoped[(~scoped["_excluded"]) & (scoped["_color"] == active_color)].copy()
+    if sel_dests:
+        sub = sub[sub["Destination"].replace("", "(Blank)").isin(set(sel_dests))].copy()
+    return build_detail_with_ldc_source_excel(
+        sub,
+        full_df,
+        title_label=title_label,
+        bpr_date=bpr_date,
+        include_ldc_matrix=include_ldc_matrix,
+    )
