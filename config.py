@@ -1,7 +1,8 @@
 """Konfigurasi global, palet warna BPR, daftar menu, CSS, dan pembaca secret."""
 
 OT_LOGO_URL = "https://www.ot.id/_next/image?url=%2Fot-logo.png&w=256&q=75"
-SCHEMA_VERSION = "v22_exact_avb_colors_interswitch_filters"
+MODULE_VERSION = "v24_sync_all_modules"
+SCHEMA_VERSION = "v24_sync_all_modules"
 
 # Ubah menjadi True jika sewaktu-waktu menu Interswitch Recommendation ingin dimunculkan kembali di sidebar
 SHOW_STANDALONE_INTERSWITCH_MENU = False

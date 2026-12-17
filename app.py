@@ -1,11 +1,66 @@
 """Entry point utama Streamlit — OT Replenishment System (Modular Version)."""
 
+import importlib
 import re
 import time
 
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+
+MODULE_VERSION = "v24_sync_all_modules"
+EXPECTED_MODULE_VERSION = "v24_sync_all_modules"
+
+
+def _verify_module_sync():
+    """Memastikan seluruh 7 file modul di repository berada pada versi yang sama sebelum import simbol."""
+    required_modules = [
+        ("config", "config.py"),
+        ("data_service", "data_service.py"),
+        ("interswitch", "interswitch.py"),
+        ("excel_export", "excel_export.py"),
+        ("ai_summary", "ai_summary.py"),
+        ("ui_views", "ui_views.py"),
+    ]
+    outdated = []
+    failed = []
+    for mod_name, file_name in required_modules:
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception as err:
+            failed.append((file_name, str(err)))
+            continue
+        mod_ver = getattr(mod, "MODULE_VERSION", "lama (tanpa tag versi)")
+        if mod_ver != EXPECTED_MODULE_VERSION:
+            outdated.append((file_name, mod_ver))
+
+    if outdated or failed:
+        st.set_page_config(
+            page_title="OT Replenishment System - Update Modul Diperlukan",
+            layout="wide",
+        )
+        st.error(
+            f"⚠️ **Versi modul belum sinkron (`app.py`: `{EXPECTED_MODULE_VERSION}`).** "
+            "Upload & timpa **semua 7 file `.py`** sekaligus dari paket ZIP terbaru ke root repository GitHub, "
+            "lalu lakukan **Reboot app** di Streamlit Cloud."
+        )
+        if outdated:
+            st.markdown("**File yang masih versi lama:**")
+            for fn, mv in outdated:
+                st.markdown(f"- `{fn}` → terdeteksi versi `{mv}` (harus `{EXPECTED_MODULE_VERSION}`)")
+        if failed:
+            st.markdown("**File yang gagal dimuat:**")
+            for fn, msg in failed:
+                st.markdown(f"- `{fn}` → `{msg}`")
+        st.info(
+            "Tips: Ekstrak seluruh isi ZIP terbaru, pastikan tidak ada file duplikat berakhiran angka "
+            "(seperti `interswitch_3.py` / `ui_views_5.py`), drag & drop ke-7 file ke root repo, "
+            "**Commit changes**, lalu **Manage app → ⋮ → Reboot app**."
+        )
+        st.stop()
+
+
+_verify_module_sync()
 
 from config import (
     GLOBAL_CSS,
@@ -35,10 +90,10 @@ from excel_export import (
 )
 from interswitch import (
     filter_interswitch_df,
-    format_interswitch_display_df,
     format_interswitch_filter_summary,
     get_cached_interswitch,
     run_interswitch_2tier,
+    style_interswitch_df,
 )
 from ui_views import (
     open_avail_items_popup,
@@ -94,9 +149,11 @@ DEFAULTS = {
     "popup_color": None,
     "popup_scope_title": None,
     "popup_loc_groups": [],
-    "popup_dest": None,
+    "popup_dests": [],
+    "popup_ms_rev": 0,
     "popup_show_inter": False,
     "avail_popup_trigger": False,
+    "avail_popup_show_inter": False,
     "batch_inter_popup_trigger": False,
     "inter_generated_date": None,
     "avail_popup_dest": None,
@@ -213,12 +270,18 @@ if not is_fullscreen_kiosk:
             st.session_state.popup_trigger = False
             st.session_state.avail_popup_trigger = False
             st.session_state.batch_inter_popup_trigger = False
-            st.session_state.popup_dest = None
+            st.session_state.popup_dests = []
+            st.session_state.popup_ms_rev += 1
+            st.session_state.popup_chart_rev += 1
             st.session_state.popup_show_inter = False
+            st.session_state.avail_popup_show_inter = False
             st.session_state.cat_show_inter = False
             if selected_menu != "Executive Summary":
                 st.session_state.auto_slide_active = False
             st.rerun()
+
+        st.divider()
+        st.caption(f"Build: `{MODULE_VERSION}` • 7/7 modul sinkron")
 
 # ==============================================================================
 # 6. HEADER UTAMA + SUGGEST INTERSWITCH + AUTO-SLIDE + RESET FILTER
@@ -308,8 +371,11 @@ if col_reset is not None and not is_special_menu:
             st.session_state.popup_trigger = False
             st.session_state.avail_popup_trigger = False
             st.session_state.batch_inter_popup_trigger = False
-            st.session_state.popup_dest = None
+            st.session_state.popup_dests = []
+            st.session_state.popup_ms_rev += 1
+            st.session_state.popup_chart_rev += 1
             st.session_state.popup_show_inter = False
+            st.session_state.avail_popup_show_inter = False
             st.session_state.cat_show_inter = False
             st.session_state.ai_exec_state = None
             st.session_state.ms_lokasi = []
@@ -497,6 +563,9 @@ else:
             scope_title=st.session_state.popup_scope_title,
             loc_groups=st.session_state.popup_loc_groups,
             bpr_date=st.session_state.selected_bpr_date or "-",
+            sel_lokasi=effective_lokasi,
+            sel_wilayah=[] if is_fullscreen_kiosk else st.session_state.ms_wilayah,
+            sel_depo=[] if is_fullscreen_kiosk else st.session_state.ms_depo,
             sel_kelompok=[] if is_fullscreen_kiosk else st.session_state.ms_kelompok,
             sku_query="" if is_fullscreen_kiosk else st.session_state.search_sku,
         )
@@ -507,11 +576,14 @@ else:
         open_avail_items_popup(
             df_scope=df,
             df_full_all=raw_loaded_df,
+            active_meta_info=active_meta,
             selected_dest=st.session_state.avail_popup_dest,
             scope_title=st.session_state.avail_popup_scope,
             loc_groups=st.session_state.avail_popup_loc_groups,
             mode=st.session_state.avail_popup_mode,
             bpr_date=st.session_state.selected_bpr_date or "-",
+            sel_kelompok=[] if is_fullscreen_kiosk else st.session_state.ms_kelompok,
+            sku_query="" if is_fullscreen_kiosk else st.session_state.search_sku,
         )
     elif st.session_state.batch_inter_popup_trigger:
         st.session_state.batch_inter_popup_trigger = False
@@ -776,7 +848,7 @@ else:
                         if inter_filtered.empty:
                             st.info("Tidak ada baris yang cocok dengan filter Tipe Wilayah tersebut.")
                         else:
-                            st.dataframe(format_interswitch_display_df(inter_filtered), hide_index=True, use_container_width=True, height=420)
+                            st.dataframe(style_interswitch_df(inter_filtered), hide_index=True, use_container_width=True, height=420)
 
     # ==========================================================================
     # VIEW 7: INTERSWITCH RECOMMENDATION (AKTIF JIKA SAKLAR = TRUE)
@@ -866,7 +938,7 @@ else:
                     )
 
             if has_inter and not idf_shown.empty:
-                st.dataframe(format_interswitch_display_df(idf_shown), hide_index=True, use_container_width=True, height=520)
+                st.dataframe(style_interswitch_df(idf_shown), hide_index=True, use_container_width=True, height=520)
 
     # ==========================================================================
     # VIEW 8: UNKNOWN DATA

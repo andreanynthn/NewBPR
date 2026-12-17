@@ -1,5 +1,7 @@
 """Integrasi Gemini AI Executive Briefing (dinamis sesuai filter & shared cache)."""
 
+MODULE_VERSION = "v24_sync_all_modules"
+
 import numpy as np
 import pandas as pd
 import streamlit as st

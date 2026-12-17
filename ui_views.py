@@ -1,5 +1,7 @@
 """Komponen UI, grafik interaktif, pop-up drill-down, Upload, Export Tren, dan How To Use."""
 
+MODULE_VERSION = "v24_sync_all_modules"
+
 import io
 import re
 from datetime import datetime
@@ -48,6 +50,7 @@ from excel_export import (
     build_batch_interswitch_multisheet_excel,
     build_category_excel,
     build_detail_with_ldc_source_excel,
+    build_detail_with_ldc_source_excel_cached,
     build_interswitch_excel,
     build_trend_export_excel,
     style_bp_badge,
@@ -60,6 +63,7 @@ from interswitch import (
     get_cached_interswitch,
     get_cached_interswitch_depo_umum,
     run_interswitch_2tier,
+    style_interswitch_df,
 )
 
 
@@ -83,6 +87,58 @@ def trigger_app_rerun():
         st.rerun(scope="app")
     except TypeError:
         st.rerun()
+
+
+def _rerun_dialog(reopen_flag_key: str | None = None):
+    """Rerun khusus di dalam @st.dialog agar pop-up tetap terbuka."""
+    try:
+        st.rerun(scope="fragment")
+    except Exception:
+        if reopen_flag_key:
+            st.session_state[reopen_flag_key] = True
+        st.rerun()
+
+
+def _extract_plotly_selected_dests(event, valid_dests_ordered: list) -> list:
+    """Ekstrak nama Destination yang diklik dari event selection Plotly secara aman di semua versi Streamlit."""
+    if not event:
+        return []
+    sel = getattr(event, "selection", None)
+    if sel is None and isinstance(event, dict):
+        sel = event.get("selection")
+    if not sel:
+        return []
+    pts = sel.get("points") if isinstance(sel, dict) else getattr(sel, "points", None)
+    if not pts:
+        return []
+
+    valid_set = set(valid_dests_ordered)
+    found = []
+    for pt in pts:
+        dest_val = None
+        cd = pt.get("customdata")
+        if isinstance(cd, str) and cd in valid_set:
+            dest_val = cd
+        elif isinstance(cd, (list, tuple)) and len(cd) > 0 and str(cd[0]) in valid_set:
+            dest_val = str(cd[0])
+
+        if dest_val is None:
+            for k_name in ("y", "label"):
+                v = pt.get(k_name)
+                if v is not None and str(v) in valid_set:
+                    dest_val = str(v)
+                    break
+
+        if dest_val is None:
+            for idx_key in ("point_index", "point_number", "pointIndex", "pointNumber"):
+                idx_v = pt.get(idx_key)
+                if isinstance(idx_v, (int, np.integer)) and 0 <= int(idx_v) < len(valid_dests_ordered):
+                    dest_val = str(valid_dests_ordered[int(idx_v)])
+                    break
+
+        if dest_val and dest_val not in found:
+            found.append(dest_val)
+    return found
 
 
 def _format_enriched_detail_df(enriched_df: pd.DataFrame, unique_src_codes: list, is_disc: bool = False):
@@ -126,7 +182,7 @@ def _format_enriched_detail_df(enriched_df: pd.DataFrame, unique_src_codes: list
 
 
 # ==============================================================================
-# POP-UP 1: DRILL-DOWN BPR COLOR (+ DOWNLOAD DETAIL DENGAN STOK LDC SOURCE)
+# POP-UP 1: DRILL-DOWN BPR COLOR (MULTI-SELECT DEPO + SYNC DETAIL & INTERSWITCH)
 # ==============================================================================
 @st.dialog("Top 10 Distribusi Lokasi", width="large")
 def open_bpr_drilldown_popup(
@@ -137,6 +193,9 @@ def open_bpr_drilldown_popup(
     scope_title: str,
     loc_groups: list,
     bpr_date: str,
+    sel_lokasi: list | tuple = (),
+    sel_wilayah: list | tuple = (),
+    sel_depo: list | tuple = (),
     sel_kelompok: list | tuple = (),
     sku_query: str = "",
 ):
@@ -157,66 +216,131 @@ def open_bpr_drilldown_popup(
         st.info(f"Tidak ditemukan data {loc_upper} untuk warna `{color_label}` pada filter saat ini.")
         return
 
-    # Tombol Export Detail SEMUA baris warna ini lengkap dengan kolom Stok LDC Source
-    hdr1, hdr2, hdr3, hdr4 = st.columns([2.5, 1.45, 1.25, 0.9])
-    with hdr1:
-        st.markdown(f"### {loc_upper} — `{color_label}` (`{bpr_date}`)")
-        st.caption(
-            f"**{len(sub_df):,} baris** • Klik batang {loc_upper} untuk detail lokasi, atau download seluruh detail + **Stok LDC Source**."
-        )
-    with hdr2:
-        all_detail_xlsx = build_detail_with_ldc_source_excel(
-            sub_df,
-            df_full_all,
-            title_label=f"Detail BPR Color {color_label} - {loc_upper}",
-            bpr_date=bpr_date,
-            include_ldc_matrix=True,
-        )
-        st.download_button(
-            "📥 Detail + Stok LDC",
-            data=all_detail_xlsx,
-            file_name=f"OT_Detail_{loc_slug}_{color_slug}_{bpr_date}_LDC_Source.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary",
-            use_container_width=True,
-            key=f"dl_popup_all_ldc_{loc_slug}_{color_slug}",
-            help="Download seluruh baris detail warna ini lengkap dengan kolom Stok LDC Source (contoh: Stock LDC005) & sheet Matrix per LDC jika >1 source.",
-        )
-    with hdr3:
-        if st.button("⚡ Interswitch", use_container_width=True, key="btn_popup_inter"):
-            st.session_state.popup_show_inter = True
-    with hdr4:
-        if st.session_state.popup_dest is not None:
-            if st.button("🔄 Reset", use_container_width=True, key="btn_popup_reset"):
-                st.session_state.popup_dest = None
-                st.session_state.popup_chart_rev += 1
-
-    dest_counts = (
-        sub_df.assign(_dest_clean=sub_df["Destination"].replace("", "(Blank)"))
-        .groupby("_dest_clean", as_index=False)
+    # Hitung SELURUH lokasi yang memiliki warna BPR ini (jangan dipotong Top 10!)
+    sub_df["_dest_clean"] = sub_df["Destination"].replace("", "(Blank)")
+    all_dest_counts = (
+        sub_df.groupby("_dest_clean", as_index=False)
         .size()
         .rename(columns={"_dest_clean": "Destination", "size": "Titik"})
         .sort_values(["Titik", "Destination"], ascending=[False, True])
         .reset_index(drop=True)
     )
-    total_loc_pts = int(dest_counts["Titik"].sum())
-    dest_counts["Pct"] = (dest_counts["Titik"] / total_loc_pts * 100.0) if total_loc_pts > 0 else 0.0
-    dest_counts["LabelText"] = dest_counts.apply(
+    total_loc_pts = int(all_dest_counts["Titik"].sum())
+    all_dest_counts["Pct"] = (all_dest_counts["Titik"] / total_loc_pts * 100.0) if total_loc_pts > 0 else 0.0
+    all_dest_counts["LabelText"] = all_dest_counts.apply(
         lambda r: f"{r['Pct']:.1f}% | {int(r['Titik']):,}", axis=1
     )
-    dest_counts = dest_counts.head(10).reset_index(drop=True)
+    all_color_dests = all_dest_counts["Destination"].tolist()
+    all_dest_set = set(all_color_dests)
+    dest_counts = all_dest_counts.head(10).reset_index(drop=True)
 
+    # Sinkronkan & validasi multi-select pilihan lokasi dari session state
+    raw_sel = list(st.session_state.get("popup_dests", []) or [])
+    selected_dests = [d for d in raw_sel if d in all_dest_set]
+    if selected_dests != raw_sel:
+        st.session_state.popup_dests = selected_dests
+
+    # Tentukan subset data aktif:
+    # - Jika >= 1 lokasi dipilih -> HANYA lokasi yang dipilih
+    # - Jika TIDAK ada lokasi dipilih -> SEMUA lokasi sesuai BPR color yang diklik (bukan hanya Top 10!)
+    has_sel = len(selected_dests) > 0
+    if has_sel:
+        target_dests = set(selected_dests)
+        target_df = sub_df[sub_df["_dest_clean"].isin(target_dests)].copy()
+        scope_desc_lbl = (
+            selected_dests[0]
+            if len(selected_dests) == 1
+            else f"{len(selected_dests)} Lokasi Terpilih"
+        )
+        dl_btn_lbl = f"📥 Detail ({len(selected_dests)} Lok) + LDC"
+        file_dest_tag = (
+            re.sub(r"[^a-zA-Z0-9]+", "_", selected_dests[0]).strip("_")
+            if len(selected_dests) == 1
+            else f"{len(selected_dests)}_Lokasi"
+        )
+    else:
+        target_dests = all_dest_set
+        target_df = sub_df.copy()
+        scope_desc_lbl = f"Semua {loc_upper} ({len(all_color_dests):,} lokasi)"
+        dl_btn_lbl = "📥 Detail Semua + LDC"
+        file_dest_tag = "ALL"
+
+    # Build Excel bytes (ter-cache agar klik bar / multi-select cepat & hemat RAM)
+    if active_meta_info is not None:
+        detail_xlsx_bytes = build_detail_with_ldc_source_excel_cached(
+            active_meta_info["id"],
+            active_meta_info["name"],
+            active_meta_info["modifiedTime"],
+            bpr_date,
+            loc_groups=tuple(loc_groups),
+            active_color=active_color,
+            sel_dests=tuple(sorted(selected_dests)),
+            sel_lokasi=tuple(sorted(sel_lokasi)) if sel_lokasi else (),
+            sel_wilayah=tuple(sorted(sel_wilayah)) if sel_wilayah else (),
+            sel_depo=tuple(sorted(sel_depo)) if sel_depo else (),
+            sel_kelompok=tuple(sorted(sel_kelompok)) if sel_kelompok else (),
+            sku_query=str(sku_query or "").strip(),
+            title_label=f"Detail {color_label} - {scope_desc_lbl}",
+            include_ldc_matrix=True,
+            _schema_v=SCHEMA_VERSION,
+        )
+    else:
+        detail_xlsx_bytes = build_detail_with_ldc_source_excel(
+            target_df,
+            df_full_all,
+            title_label=f"Detail {color_label} - {scope_desc_lbl}",
+            bpr_date=bpr_date,
+            include_ldc_matrix=True,
+        )
+
+    # Baris Header Pop-up + Tombol Aksi (Detail + LDC, Interswitch toggle, Reset)
+    if has_sel:
+        hdr1, hdr2, hdr3, hdr4 = st.columns([2.35, 1.55, 1.25, 0.85])
+    else:
+        hdr1, hdr2, hdr3 = st.columns([2.85, 1.7, 1.35])
+        hdr4 = None
+
+    with hdr1:
+        st.markdown(f"### {loc_upper} — `{color_label}` (`{bpr_date}`)")
+        st.caption(
+            f"**{len(target_df):,} baris** • Scope aktif: **{scope_desc_lbl}** "
+            f"(dari total {len(sub_df):,} baris / {len(all_color_dests):,} lokasi warna `{color_label}`)."
+        )
+    with hdr2:
+        st.download_button(
+            dl_btn_lbl,
+            data=detail_xlsx_bytes,
+            file_name=f"OT_Detail_{loc_slug}_{color_slug}_{file_dest_tag}_{bpr_date}_LDC_Source.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True,
+            disabled=target_df.empty,
+            key=f"dl_popup_detail_ldc_{loc_slug}_{color_slug}_{file_dest_tag}",
+            help="Jika lokasi dipilih, hanya export lokasi terpilih. Jika tidak ada yang dipilih, export semua lokasi sesuai warna BPR ini lengkap dengan kolom Stok LDC Source.",
+        )
+    with hdr3:
+        inter_btn_txt = "✖️ Tutup Interswitch" if st.session_state.popup_show_inter else "⚡ Interswitch"
+        if st.button(inter_btn_txt, use_container_width=True, key="btn_popup_inter"):
+            st.session_state.popup_show_inter = not st.session_state.popup_show_inter
+            _rerun_dialog("popup_trigger")
+    if hdr4 is not None:
+        with hdr4:
+            if st.button("🔄 Reset", use_container_width=True, key="btn_popup_reset"):
+                st.session_state.popup_dests = []
+                st.session_state.popup_chart_rev += 1
+                st.session_state.popup_ms_rev += 1
+                _rerun_dialog("popup_trigger")
+
+    # Bar Chart Top 10 (klik 1 batang untuk toggle tambah/hapus ke multi-select)
     max_d = int(dest_counts["Titik"].max()) if not dest_counts.empty else 0
     bar_fill = COLORS.get(active_color, "#0284C7")
-    bar_heights = max(250, len(dest_counts) * 33 + 45)
-
-    selected_dest = st.session_state.popup_dest
+    bar_heights = max(240, len(dest_counts) * 32 + 42)
     bar_colors = (
         [
-            bar_fill if d == selected_dest else "rgba(148, 163, 184, 0.35)"
+            bar_fill if d in target_dests else "rgba(148, 163, 184, 0.35)"
             for d in dest_counts["Destination"]
         ]
-        if selected_dest
+        if has_sel
         else [bar_fill] * len(dest_counts)
     )
 
@@ -229,50 +353,79 @@ def open_bpr_drilldown_popup(
                 text=dest_counts["LabelText"],
                 textposition="outside",
                 cliponaxis=False,
+                customdata=dest_counts["Destination"].tolist(),
                 marker=dict(
                     color=bar_colors,
                     line=dict(color="rgba(128,128,128,0.5)", width=1),
                 ),
-                hovertemplate=f"<b>%{{y}}</b><br>Kontribusi {color_label}: %{{text}}<extra></extra>",
+                hovertemplate=(
+                    f"<b>%{{y}}</b><br>Kontribusi {color_label}: %{{text}}<br>"
+                    "<i>Klik untuk pilih / lepas lokasi (multi-select)</i><extra></extra>"
+                ),
             )
         ]
     )
     fig_dest.update_layout(
         showlegend=False,
-        margin=dict(t=10, b=10, l=10, r=95),
+        clickmode="event+select",
+        hovermode="closest",
+        margin=dict(t=8, b=8, l=10, r=95),
         height=bar_heights,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(
-            range=[0, max_d * 1.30 if max_d > 0 else 10],
+            range=[0, max_d * 1.32 if max_d > 0 else 10],
             showgrid=False,
             zeroline=False,
+            fixedrange=True,
         ),
-        yaxis=dict(autorange="reversed", showgrid=False),
+        yaxis=dict(
+            autorange="reversed",
+            showgrid=False,
+            fixedrange=True,
+        ),
     )
 
     dest_event = st.plotly_chart(
         fig_dest,
         use_container_width=True,
-        key=f"popup_dest_bar_{loc_upper}_{active_color}_{st.session_state.popup_chart_rev}",
+        key=f"popup_dest_bar_{loc_slug}_{color_slug}_{st.session_state.popup_chart_rev}",
         on_select="rerun",
         selection_mode="points",
     )
 
-    if dest_event and getattr(dest_event, "selection", None) and dest_event.selection.get("points"):
-        pt = dest_event.selection["points"][0]
-        clicked_y = pt.get("y")
-        idx = pt.get("point_number")
-        chosen_dest = None
-        if clicked_y is not None and clicked_y in set(dest_counts["Destination"]):
-            chosen_dest = str(clicked_y)
-        elif idx is not None and 0 <= idx < len(dest_counts):
-            chosen_dest = str(dest_counts.iloc[idx]["Destination"])
+    clicked_list = _extract_plotly_selected_dests(dest_event, dest_counts["Destination"].tolist())
+    if clicked_list:
+        new_sel = list(selected_dests)
+        if len(clicked_list) == 1:
+            one_d = clicked_list[0]
+            if one_d in new_sel:
+                new_sel.remove(one_d)
+            else:
+                new_sel.append(one_d)
+        else:
+            for d_item in clicked_list:
+                if d_item not in new_sel:
+                    new_sel.append(d_item)
+        st.session_state.popup_dests = new_sel
+        st.session_state.popup_chart_rev += 1
+        st.session_state.popup_ms_rev += 1
+        _rerun_dialog("popup_trigger")
 
-        if chosen_dest and chosen_dest != st.session_state.popup_dest:
-            st.session_state.popup_dest = chosen_dest
-            selected_dest = chosen_dest
+    # Multi-select Lokasi (tersinkronisasi dua arah dengan klik batang chart + mencakup lokasi di luar Top 10)
+    chosen_ms = st.multiselect(
+        "Filter Multi-Select Lokasi",
+        options=all_color_dests,
+        default=selected_dests,
+        placeholder=f"Pilih 1 atau lebih {loc_upper} (kosongkan = semua {len(all_color_dests):,} lokasi warna {color_label})...",
+        key=f"ms_popup_dest_{loc_slug}_{color_slug}_{st.session_state.popup_ms_rev}",
+    )
+    if list(chosen_ms) != selected_dests:
+        st.session_state.popup_dests = list(chosen_ms)
+        st.session_state.popup_chart_rev += 1
+        _rerun_dialog("popup_trigger")
 
+    # Bagian Interswitch (tersinkronisasi dengan selected_dests / ALL jika kosong)
     if st.session_state.popup_show_inter:
         st.divider()
         all_inter = (
@@ -285,16 +438,12 @@ def open_bpr_drilldown_popup(
             if active_meta_info is not None
             else run_interswitch_2tier(df_full_all)
         )
-        scope_plain = selected_dest if selected_dest else f"Top 10 {loc_upper}"
 
         if all_inter.empty:
-            st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_plain}")
+            st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_desc_lbl}.")
         else:
-            target_dests = {selected_dest} if selected_dest else set(dest_counts["Destination"])
-            # Sinkronkan SKU & Kelompok Item dengan filter aktif + warna/lokasi terpilih
-            sub_match_dest = sub_df[sub_df["Destination"].replace("", "(Blank)").isin(target_dests)]
             target_skus = set(
-                sub_match_dest["SKU_ID"].fillna("").astype(str).str.strip().str.upper().unique()
+                target_df["SKU_ID"].fillna("").astype(str).str.strip().str.upper().unique()
             )
             base_inter = filter_interswitch_df(
                 all_inter,
@@ -319,7 +468,10 @@ def open_bpr_drilldown_popup(
                 ].copy()
 
             if inter_base_dir.empty:
-                st.info(f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk {scope_plain} dengan filter saat ini.")
+                st.info(
+                    f"Tidak ditemukan rekomendasi transfer Depo-to-Depo untuk **{scope_desc_lbl}** "
+                    f"(catatan: simulasi Interswitch khusus rute `DEPO`-to-`DEPO` satuan `KRT`)."
+                )
             else:
                 ih1, ih2, ih3 = st.columns([2.5, 1.4, 1.25])
                 with ih2:
@@ -327,99 +479,89 @@ def open_bpr_drilldown_popup(
                         "Filter Tipe Wilayah",
                         options=["Semua Tipe Wilayah", "Wilayah yang Sama", "Beda Wilayah (1 Provinsi)"],
                         label_visibility="collapsed",
-                        key=f"sel_tipe_pop_inter_{loc_slug}_{color_slug}_{selected_dest or 'top10'}",
+                        key=f"sel_tipe_pop_inter_{loc_slug}_{color_slug}_{file_dest_tag}",
                     )
-                # Terapkan filter Tipe Wilayah SEBELUM preview & download Excel agar 100% identik
                 inter_sub = filter_interswitch_df(inter_base_dir, tipe_wilayah=tipe_pop_filter)
                 cnt_same = int((inter_sub["Tipe Wilayah"] == "Wilayah yang Sama").sum()) if not inter_sub.empty else 0
                 cnt_prov = int((inter_sub["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum()) if not inter_sub.empty else 0
+                tot_krt = float(inter_sub["Suggest Interswitch"].sum()) if not inter_sub.empty else 0.0
                 flt_sum = format_interswitch_filter_summary(
                     sel_kelompok=sel_kelompok,
                     sku_query=sku_query,
                     tipe_wilayah=tipe_pop_filter,
                 )
                 with ih1:
-                    st.markdown("**Rekomendasi Interswitch**")
+                    st.markdown(f"**Rekomendasi Interswitch — {scope_desc_lbl}**")
                     flt_cap = f" • {flt_sum}" if flt_sum else ""
                     st.caption(
-                        f"**{len(inter_sub):,} rekomendasi** • **{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi){flt_cap}"
+                        f"**{len(inter_sub):,} rute ({tot_krt:,.0f} KRT)** • "
+                        f"**{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi){flt_cap}"
                     )
                 with ih3:
-                    xl_sub = f"INTERSWITCH {scope_plain} ({color_label}) • Tanggal BPR: {bpr_date}" + (f" • {flt_sum}" if flt_sum else "")
+                    xl_sub = (
+                        f"INTERSWITCH {scope_desc_lbl} ({color_label}) • Tanggal BPR: {bpr_date}"
+                        + (f" • {flt_sum}" if flt_sum else "")
+                    )
                     st.download_button(
                         "📥 Export Interswitch",
                         data=build_interswitch_excel(inter_sub, sub_title=xl_sub),
-                        file_name=f"OT_Interswitch_{loc_slug}_{color_slug}.xlsx",
+                        file_name=f"OT_Interswitch_{loc_slug}_{color_slug}_{file_dest_tag}.xlsx",
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         use_container_width=True,
                         disabled=inter_sub.empty,
-                        key=f"dl_popup_inter_{loc_slug}_{color_slug}_{selected_dest or 'top10'}",
+                        key=f"dl_popup_inter_{loc_slug}_{color_slug}_{file_dest_tag}",
                     )
                 if inter_sub.empty:
                     st.info("Tidak ada baris yang cocok dengan filter Tipe Wilayah tersebut.")
                 else:
                     st.dataframe(
-                        format_interswitch_display_df(inter_sub),
+                        style_interswitch_df(inter_sub),
                         hide_index=True,
                         use_container_width=True,
                         height=300,
                     )
 
-    if selected_dest:
-        st.divider()
-        table_df = sub_df[sub_df["Destination"].replace("", "(Blank)") == selected_dest].copy()
-        enriched_dest, src_codes = enrich_with_ldc_source_stock(table_df, df_full_all)
-        dest_slug = re.sub(r"[^a-zA-Z0-9]+", "_", selected_dest).strip("_")
-        file_out_name = f"OT_{loc_slug}_{color_slug}_{dest_slug}_LDC_Source.xlsx"
+    # Bagian Tabel Detail + Stok LDC Source (selalu tampil: terfilter ke pilihan multi-select, atau semua warna tsb jika kosong)
+    st.divider()
+    MAX_PREVIEW_ROWS = 1000
+    preview_df = target_df.head(MAX_PREVIEW_ROWS).copy()
+    enriched_prev, src_codes_prev = enrich_with_ldc_source_stock(preview_df, df_full_all)
 
-        src_badge = (
-            f" • LDC Source: **`{', '.join(src_codes)}`**"
-            if src_codes
-            else ""
-        )
-        t_info, t_btn = st.columns([3.5, 1.4])
-        with t_info:
-            st.markdown(
-                f"**Detail `{selected_dest}`** • **{len(table_df):,} baris** • Status **`{color_label}`**{src_badge}"
-            )
-        with t_btn:
-            st.download_button(
-                "📥 Export Lokasi + LDC",
-                data=build_detail_with_ldc_source_excel(
-                    table_df,
-                    df_full_all,
-                    title_label=f"Detail {selected_dest} ({color_label})",
-                    bpr_date=bpr_date,
-                    include_ldc_matrix=True,
-                ),
-                file_name=file_out_name,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                type="primary",
-                use_container_width=True,
-                disabled=table_df.empty,
-                key=f"dl_popup_{dest_slug}_{color_slug}",
-            )
+    src_badge = f" • LDC Source: **`{', '.join(src_codes_prev)}`**" if src_codes_prev else ""
+    trunc_note = (
+        f" • *(preview {MAX_PREVIEW_ROWS:,} baris pertama, klik **{dl_btn_lbl}** untuk semua {len(target_df):,} baris)*"
+        if len(target_df) > MAX_PREVIEW_ROWS
+        else ""
+    )
+    st.markdown(
+        f"**Detail `{scope_desc_lbl}`** • **{len(target_df):,} baris** • Status **`{color_label}`**{src_badge}{trunc_note}"
+    )
 
-        disp_popup, _, avb_src_col, src_avb_colors = _format_enriched_detail_df(enriched_dest, src_codes, is_disc=is_disc)
-        color_cols_map = {"% Avb": enriched_dest["_color"]}
-        if src_codes and avb_src_col in disp_popup.columns:
-            color_cols_map[avb_src_col] = src_avb_colors
-        styled_popup = style_bp_badge_multi(disp_popup, color_cols_map)
-        st.dataframe(styled_popup, hide_index=True, use_container_width=True, height=340)
+    disp_popup, _, avb_src_col, src_avb_colors = _format_enriched_detail_df(
+        enriched_prev, src_codes_prev, is_disc=is_disc
+    )
+    color_cols_map = {"% Avb": enriched_prev["_color"]}
+    if src_codes_prev and avb_src_col in disp_popup.columns:
+        color_cols_map[avb_src_col] = src_avb_colors
+    styled_popup = style_bp_badge_multi(disp_popup, color_cols_map)
+    st.dataframe(styled_popup, hide_index=True, use_container_width=True, height=330)
 
 
 # ==============================================================================
-# POP-UP 2: DETAIL ITEM SAAT KLIK GRAFIK AVAILABILITY (LDC / DEPO & AGEN)
+# POP-UP 2: DETAIL ITEM + INTERSWITCH SAAT KLIK GRAFIK AVAILABILITY (LDC / DEPO & AGEN)
 # ==============================================================================
 @st.dialog("Detail Item & Metrik Availability", width="large")
 def open_avail_items_popup(
     df_scope: pd.DataFrame,
     df_full_all: pd.DataFrame,
+    active_meta_info: dict | None,
     selected_dest: str,
     scope_title: str,
     loc_groups: list,
     mode: str,
     bpr_date: str,
+    sel_kelompok: list | tuple = (),
+    sku_query: str = "",
 ):
     mode_label = "Under Availability (< 100%)" if mode == "under" else "Over Availability (> 100%)"
     sub_df = df_scope[
@@ -439,6 +581,8 @@ def open_avail_items_popup(
     tot_git = float(sub_df["GIT Transfer"].sum())
     tot_avb = (tot_stock / tot_norm * 100.0) if tot_norm > 0 else 0.0
     avb_cls = get_avail_css_class(tot_stock, tot_norm)
+    is_depo_loc = bool((sub_df["Location_Type"].astype(str).str.upper().str.strip() == "DEPO").any())
+    show_inter_btn = (scope_title != "LDC") or is_depo_loc
 
     st.markdown(f"### `{selected_dest}` — {scope_title} (`{bpr_date}`)")
     st.caption(f"Dibuka dari grafik **{mode_label}** • Mengikuti filter global aktif.")
@@ -460,8 +604,13 @@ def open_avail_items_popup(
         with st.container(border=True):
             st.markdown(f"<div class='kpi-sub-label'>% Availability</div><div class='kpi-avail-val {avb_cls}'>{tot_avb:.1f}%</div>", unsafe_allow_html=True)
 
-    # Filter internal di dalam pop-up
-    fc1, fc2, fc3 = st.columns([1.8, 1.8, 1.25])
+    # Filter internal + tombol Interswitch + Export Excel
+    if show_inter_btn:
+        fc1, fc2, fc3, fc4 = st.columns([1.65, 1.55, 1.25, 1.1])
+    else:
+        fc1, fc2, fc4 = st.columns([1.8, 1.8, 1.25])
+        fc3 = None
+
     with fc1:
         status_opt = st.selectbox(
             "Filter Status BPR",
@@ -498,7 +647,6 @@ def open_avail_items_popup(
         m_nm = filt_df["SKU_Desc"].astype(str).str.contains(re.escape(q_txt), case=False, na=False)
         filt_df = filt_df[m_id | m_nm]
 
-    # Urutkan sesuai mode Under / Over
     if not filt_df.empty:
         safe_n = filt_df["Norm"].where(filt_df["Norm"] > 0, np.nan)
         filt_df["_avb_num"] = (filt_df["Stock"] / safe_n) * 100.0
@@ -517,7 +665,16 @@ def open_avail_items_popup(
             )
 
     dest_slug = re.sub(r"[^a-zA-Z0-9]+", "_", selected_dest).strip("_")
-    with fc3:
+
+    if fc3 is not None:
+        with fc3:
+            st.markdown("<div style='height:1.65rem;'></div>", unsafe_allow_html=True)
+            inter_lbl = "✖️ Tutup Interswitch" if st.session_state.avail_popup_show_inter else "⚡ Interswitch"
+            if st.button(inter_lbl, use_container_width=True, key=f"btn_avb_pop_inter_{dest_slug}_{mode}"):
+                st.session_state.avail_popup_show_inter = not st.session_state.avail_popup_show_inter
+                _rerun_dialog("avail_popup_trigger")
+
+    with fc4:
         st.markdown("<div style='height:1.65rem;'></div>", unsafe_allow_html=True)
         st.download_button(
             "📥 Export Excel",
@@ -535,6 +692,124 @@ def open_avail_items_popup(
             disabled=filt_df.empty,
             key=f"dl_avb_pop_{dest_slug}_{mode}",
         )
+
+    # Panel Interswitch untuk Depo & Agen Under / Over Availability
+    if show_inter_btn and st.session_state.avail_popup_show_inter:
+        st.divider()
+        if not is_depo_loc:
+            loc_types_txt = ", ".join(sorted(sub_df["Location_Type"].astype(str).unique().tolist()))
+            st.info(
+                f"Simulasi Interswitch saat ini khusus rute **Depo-to-Depo** (`Location_Type = DEPO`). "
+                f"Lokasi **`{selected_dest}`** bertipe **`{loc_types_txt}`** sehingga tidak memiliki rute Interswitch."
+            )
+        else:
+            all_inter = (
+                get_cached_interswitch(
+                    active_meta_info["id"],
+                    active_meta_info["name"],
+                    active_meta_info["modifiedTime"],
+                    _schema_v=SCHEMA_VERSION,
+                )
+                if active_meta_info is not None
+                else run_interswitch_2tier(df_full_all)
+            )
+
+            dir_opts = (
+                [
+                    "Masuk ke Depo Ini (Penerima)",
+                    "Keluar dari Depo Ini (Pengirim)",
+                    "Semua (Masuk & Keluar)",
+                ]
+                if mode == "under"
+                else [
+                    "Keluar dari Depo Ini (Pengirim)",
+                    "Masuk ke Depo Ini (Penerima)",
+                    "Semua (Masuk & Keluar)",
+                ]
+            )
+            ic1, ic2, ic3, ic4 = st.columns([2.15, 1.55, 1.35, 1.15])
+            with ic2:
+                dir_choice = st.selectbox(
+                    "Arah Transfer",
+                    options=dir_opts,
+                    index=0,
+                    label_visibility="collapsed",
+                    key=f"sel_avb_inter_dir_{dest_slug}_{mode}",
+                )
+            with ic3:
+                tipe_avb_filter = st.selectbox(
+                    "Filter Tipe Wilayah",
+                    options=["Semua Tipe Wilayah", "Wilayah yang Sama", "Beda Wilayah (1 Provinsi)"],
+                    label_visibility="collapsed",
+                    key=f"sel_avb_inter_tipe_{dest_slug}_{mode}",
+                )
+
+            inter_avb = filter_interswitch_df(
+                all_inter,
+                sel_kelompok=sel_kelompok,
+                sku_query=sku_query,
+                tipe_wilayah=tipe_avb_filter,
+                raw_full_df=df_full_all,
+            )
+            if not inter_avb.empty and not filt_df.empty:
+                target_skus_avb = set(
+                    filt_df["SKU_ID"].fillna("").astype(str).str.strip().str.upper().unique()
+                )
+                inter_avb = inter_avb[
+                    inter_avb["SKU"].fillna("").astype(str).str.strip().str.upper().isin(target_skus_avb)
+                ].copy()
+            elif not inter_avb.empty and filt_df.empty:
+                inter_avb = inter_avb.iloc[0:0].copy()
+
+            if not inter_avb.empty:
+                if dir_choice.startswith("Masuk"):
+                    inter_avb = inter_avb[inter_avb["Depo Tujuan"] == selected_dest].copy()
+                elif dir_choice.startswith("Keluar"):
+                    inter_avb = inter_avb[inter_avb["Depo Pengirim"] == selected_dest].copy()
+                else:
+                    inter_avb = inter_avb[
+                        (inter_avb["Depo Tujuan"] == selected_dest)
+                        | (inter_avb["Depo Pengirim"] == selected_dest)
+                    ].copy()
+
+            cnt_same = int((inter_avb["Tipe Wilayah"] == "Wilayah yang Sama").sum()) if not inter_avb.empty else 0
+            cnt_prov = int((inter_avb["Tipe Wilayah"] == "Beda Wilayah (1 Provinsi)").sum()) if not inter_avb.empty else 0
+            tot_krt = float(inter_avb["Suggest Interswitch"].sum()) if not inter_avb.empty else 0.0
+
+            with ic1:
+                st.markdown(f"**Rekomendasi Interswitch — `{selected_dest}`**")
+                st.caption(
+                    f"**{len(inter_avb):,} rute ({tot_krt:,.0f} KRT)** • "
+                    f"**{cnt_same:,}** Wilayah yang Sama • **{cnt_prov:,}** Beda Wilayah (1 Provinsi)"
+                )
+            with ic4:
+                xl_sub_avb = (
+                    f"INTERSWITCH {selected_dest} ({mode_label}) • {dir_choice} • "
+                    f"Tanggal BPR: {bpr_date}"
+                )
+                st.download_button(
+                    "📥 Export",
+                    data=build_interswitch_excel(inter_avb, sub_title=xl_sub_avb),
+                    file_name=f"OT_Interswitch_{dest_slug}_{mode}_{bpr_date}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    disabled=inter_avb.empty,
+                    key=f"dl_avb_inter_{dest_slug}_{mode}",
+                )
+
+            if inter_avb.empty:
+                st.info(
+                    f"Tidak ditemukan rekomendasi Interswitch untuk **`{selected_dest}`** "
+                    f"pada arah **{dir_choice}** dan filter aktif."
+                )
+            else:
+                st.dataframe(
+                    style_interswitch_df(inter_avb),
+                    hide_index=True,
+                    use_container_width=True,
+                    height=290,
+                )
+        st.divider()
 
     if filt_df.empty:
         st.warning("Tidak ada item yang cocok dengan filter status/pencarian di dalam pop-up.")
@@ -556,7 +831,7 @@ def open_avail_items_popup(
         color_cols_map[avb_src_col] = src_avb_colors
     styled = style_bp_badge_multi(disp_show, color_cols_map)
     st.caption(f"Menampilkan **{len(disp_show):,} item** • Diurutkan dari % Avb {'terendah' if mode == 'under' else 'tertinggi'}.")
-    st.dataframe(styled, hide_index=True, use_container_width=True, height=390)
+    st.dataframe(styled, hide_index=True, use_container_width=True, height=380)
 
 
 
@@ -666,7 +941,7 @@ def open_batch_interswitch_preview_popup(
                 st.info(f"Tidak ditemukan rekomendasi Interswitch DEPO UMUM untuk area **{cfg['sheet_name']}** dengan filter saat ini.")
             else:
                 st.dataframe(
-                    format_interswitch_display_df(sub_area),
+                    style_interswitch_df(sub_area),
                     hide_index=True,
                     use_container_width=True,
                     height=380,
@@ -884,15 +1159,21 @@ def render_bpr_bar_section(
         selection_mode="points",
     )
     if total > 0 and event and getattr(event, "selection", None) and event.selection.get("points"):
-        idx = event.selection["points"][0].get("point_number")
-        if idx is not None and 0 <= idx < len(ORDER):
+        pt0 = event.selection["points"][0]
+        idx = pt0.get("point_index")
+        if idx is None:
+            idx = pt0.get("point_number")
+        if idx is not None and 0 <= int(idx) < len(ORDER):
             st.session_state.popup_trigger = True
             st.session_state.avail_popup_trigger = False
-            st.session_state.popup_color = ORDER[idx]
+            st.session_state.batch_inter_popup_trigger = False
+            st.session_state.popup_color = ORDER[int(idx)]
             st.session_state.popup_scope_title = scope_title
             st.session_state.popup_loc_groups = loc_groups
-            st.session_state.popup_dest = None
+            st.session_state.popup_dests = []
             st.session_state.popup_show_inter = False
+            st.session_state.popup_chart_rev += 1
+            st.session_state.popup_ms_rev += 1
             st.session_state.bar_chart_rev += 1
             trigger_app_rerun()
 
@@ -986,7 +1267,7 @@ def render_top10_avail_bar_section(
                     "Total Norm: %{customdata[1]:,.0f} KRT<br>"
                     "Total GIT: %{customdata[2]:,.0f} KRT<br>"
                     "Selisih vs Norm: %{customdata[3]:+,.0f} KRT<br>"
-                    "<i>Klik untuk detail item</i>"
+                    "<i>Klik untuk detail item & Interswitch</i>"
                     "<extra></extra>"
                 ),
             )
@@ -1010,22 +1291,15 @@ def render_top10_avail_bar_section(
         selection_mode="points",
     )
 
-    chosen_dest = None
-    if event and getattr(event, "selection", None) and event.selection.get("points"):
-        pt = event.selection["points"][0]
-        clicked_y = pt.get("y")
-        idx = pt.get("point_number")
-        if clicked_y is not None and clicked_y in set(cand["Destination"]):
-            chosen_dest = str(clicked_y)
-        elif idx is not None and 0 <= idx < len(cand):
-            chosen_dest = str(cand.iloc[idx]["Destination"])
+    picked_list = _extract_plotly_selected_dests(event, cand["Destination"].tolist())
+    chosen_dest = picked_list[0] if picked_list else None
 
     if show_picker and chosen_dest is None:
         picked = st.selectbox(
             f"Detail item {scope_title}",
             options=cand["Destination"].tolist(),
             index=None,
-            placeholder=f"🔍 Atau pilih {scope_title} untuk buka pop-up detail item...",
+            placeholder=f"🔍 Atau pilih {scope_title} untuk buka pop-up detail item & Interswitch...",
             label_visibility="collapsed",
             key=f"pick_{chart_key}_{st.session_state.avail_bar_rev}",
         )
@@ -1035,10 +1309,12 @@ def render_top10_avail_bar_section(
     if chosen_dest:
         st.session_state.avail_popup_trigger = True
         st.session_state.popup_trigger = False
+        st.session_state.batch_inter_popup_trigger = False
         st.session_state.avail_popup_dest = chosen_dest
         st.session_state.avail_popup_scope = scope_title
         st.session_state.avail_popup_loc_groups = loc_groups
         st.session_state.avail_popup_mode = mode
+        st.session_state.avail_popup_show_inter = False
         st.session_state.avail_bar_rev += 1
         trigger_app_rerun()
 
@@ -1362,7 +1638,7 @@ def render_exec_summary_dashboard(
             with st.container(border=True):
                 st.markdown("**Top 10 Depo & Agen Under Availability**")
                 if not slideshow_mode:
-                    st.caption("Availability < 100% • Klik batang Depo/Agen untuk melihat daftar item (Stock, Norm, GIT, % Avb).")
+                    st.caption("Availability < 100% • Klik batang Depo/Agen untuk detail item & rekomendasi Interswitch.")
                 render_top10_avail_bar_section(
                     depo_agen_df, "Depo & Agen", DEPO_AGEN_GROUPS, "under",
                     f"bar_top10_depo_under_avail{key_suffix}",
@@ -1372,7 +1648,7 @@ def render_exec_summary_dashboard(
             with st.container(border=True):
                 st.markdown("**Top 10 Depo & Agen Over Availability**")
                 if not slideshow_mode:
-                    st.caption("Availability > 100% • Klik batang Depo/Agen untuk melihat daftar item (Stock, Norm, GIT, % Avb).")
+                    st.caption("Availability > 100% • Klik batang Depo/Agen untuk detail item & rekomendasi Interswitch.")
                 render_top10_avail_bar_section(
                     depo_agen_df, "Depo & Agen", DEPO_AGEN_GROUPS, "over",
                     f"bar_top10_depo_over_avail{key_suffix}",
@@ -1559,6 +1835,7 @@ def render_upload_view(drive_catalog: list, drive_error_msg: str | None):
                             get_cached_interswitch.clear()
                             get_cached_interswitch_depo_umum.clear()
                             build_batch_interswitch_multisheet_excel.clear()
+                            build_detail_with_ldc_source_excel_cached.clear()
                             inspect_uploaded_excel_cached.clear()
 
                             fresh_catalog = list_bpr_parquet_catalog(folder_id, _schema_v=SCHEMA_VERSION)
@@ -1783,8 +2060,8 @@ def render_how_to_use_view():
                 """
 - **Global Cross-Filter (Berlaku Lintas Menu):** Filter atas otomatis terbawa antar menu. Klik **Reset Filter** di kanan atas untuk kembali ke tampilan nasional.
 - **Cross-Filter dari Tabel Top 10:** Klik baris pada salah satu dari 4 tabel *Top 10 Shortage/Excess* untuk langsung menyaring seluruh KPI, tren, grafik, dan tabel lain ke `SKU_ID` tersebut.
-- **Top 10 LDC & Depo/Agen Under & Over Availability:** Menampilkan peringkat 10 lokasi LDC maupun Depo/Agen berdasarkan `Total Stock / Total Norm`. Klik batang lokasi (atau pilih dari dropdown di bawah grafik) untuk membuka **pop-up daftar item** (`Stock`, `Norm`, `GIT`, `% Avb`) lengkap dengan tombol export Excel.
-- **Download Detail + Stok LDC Source di Pop-up BPR Color:** Saat mengklik warna pada grafik *BPR Color*, tombol **📥 Detail + Stok LDC** otomatis menyertakan kolom stok dari LDC asal (`Source`) — misalnya `Stock LDC005 (KRT)` untuk Agen Sulsel. Jika terdapat banyak LDC source, otomatis ditambahkan sheet **`Matrix_Stok_LDC`**.
+- **Top 10 LDC & Depo/Agen Under & Over Availability:** Menampilkan peringkat 10 lokasi LDC maupun Depo/Agen berdasarkan `Total Stock / Total Norm`. Klik batang lokasi untuk **pop-up daftar item** (`Stock`, `Norm`, `GIT`, `% Avb`), export Excel, dan **⚡ Interswitch** (khusus Depo).
+- **Multi-Select Lokasi & Detail + Stok LDC Source di Pop-up BPR Color:** Klik satu atau beberapa batang lokasi (atau gunakan kotak *Multi-Select*). Jika lokasi dipilih, tombol **Detail + Stok LDC** dan **⚡ Interswitch** hanya memunculkan lokasi terpilih; jika kosong, memunculkan semua lokasi sesuai warna BPR yang diklik. Status Interswitch tampil dalam kolom terpisah **As Is** & **To Be** lengkap dengan warna BPR.
 - **📥 Suggest Interswitch (Multi-Sheet DEPO UMUM) & 👀 Preview Interswitch:** 1-klik download maupun preview 4 sheet area (`Jabodetabek`, `Jabar`, `Jateng`, `Jatim`) + sheet `Panduan & Logic Suggest`, otomatis mengikuti filter multi-`Kelompok Item` dan multi-`SKU_ID`.
 - **▶️ Auto-Slide (Mode TV):** Layar penuh otomatis memutar `ALL → LDC → DEPO UMUM → DEPO SPM → AGEN UMUM` setiap 20 detik (menampilkan KPI, Tren, BPR Color, dan grafik Under/Over Availability).
 - **Download Excel Tren BPR & Upload Data BPR:** Export historis multi-tanggal via *Submit & Export*, serta upload admin ber-password dengan pagar anti-duplikat SHA-256.

@@ -1,5 +1,7 @@
 """Koneksi Google Drive, ETL parser, anti-duplikat, aturan bisnis, filter, dan lookup Stok LDC Source."""
 
+MODULE_VERSION = "v24_sync_all_modules"
+
 import hashlib
 import io
 import re
