@@ -49,25 +49,28 @@ def _prebuild_bp_styles():
 
 
 def style_bp_badge_multi(df_display: pd.DataFrame, col_color_map: dict):
-    """Mewarnai satu atau lebih kolom badge % Avb sesuai kode warna BPR persis."""
+    """Mewarnai satu atau lebih kolom badge % Avb sesuai kode warna BPR persis (aman terhadap index non-unik)."""
     if df_display.empty:
         return df_display
 
-    styler = df_display.style
+    disp_clean = df_display.reset_index(drop=True)
+    styler = disp_clean.style
     for col_name, color_series in col_color_map.items():
-        if col_name not in df_display.columns or color_series is None:
+        if col_name not in disp_clean.columns or color_series is None:
             continue
+        cs_vals = list(color_series)
 
-        def _make_styles(s, cs=color_series):
+        def _make_styles(s, vals=cs_vals):
             styles = []
-            for i in s.index:
-                c = cs.loc[i] if i in cs.index else ""
-                if not c or pd.isna(c):
+            for pos in range(len(s)):
+                c = vals[pos] if pos < len(vals) else ""
+                if c is None or (isinstance(c, float) and np.isnan(c)) or str(c).strip() == "":
                     styles.append("text-align: center;")
                 else:
-                    bg = COLORS.get(c, "#888888")
-                    fg = FONTS.get(c, "#FFFFFF")
-                    border = " border: 1px solid #4B5563;" if c == "Black" else ""
+                    ck = str(c).strip()
+                    bg = COLORS.get(ck, "#888888")
+                    fg = FONTS.get(ck, "#FFFFFF")
+                    border = " border: 1px solid #4B5563;" if ck == "Black" else ""
                     styles.append(f"background-color: {bg}; color: {fg}; font-weight: bold; text-align: center;{border}")
             return styles
 

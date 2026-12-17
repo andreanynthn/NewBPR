@@ -282,15 +282,16 @@ def format_interswitch_display_df(idf: pd.DataFrame) -> pd.DataFrame:
 
 def style_interswitch_df(idf: pd.DataFrame):
     """Mengembalikan Styler tabel preview Interswitch dengan warna exact BPR untuk As Is dan To Be."""
-    disp = format_interswitch_display_df(idf)
-    if disp.empty:
-        return disp
+    if idf is None or idf.empty:
+        return pd.DataFrame()
+    idf_clean = idf.reset_index(drop=True)
+    disp = format_interswitch_display_df(idf_clean)
 
     col_series_map = {
-        "Status Pengirim (As Is)": idf["senderBefore"],
-        "Status Pengirim (To Be)": idf["senderAfter"],
-        "Status Tujuan (As Is)": idf["receiverBefore"],
-        "Status Tujuan (To Be)": idf["receiverAfter"],
+        "Status Pengirim (As Is)": idf_clean["senderBefore"],
+        "Status Pengirim (To Be)": idf_clean["senderAfter"],
+        "Status Tujuan (As Is)": idf_clean["receiverBefore"],
+        "Status Tujuan (To Be)": idf_clean["receiverAfter"],
     }
     styler = disp.style
     for col_name, color_series in col_series_map.items():
